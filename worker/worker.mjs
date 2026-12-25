@@ -1,6 +1,9 @@
+import ownerConfig from "./owners.yaml?raw";
+import { grants, submit } from "./publication.mjs";
 import policyModule from "./policy.wasm";
 
 // No per-request state in the module. Policy.moi is a pure scalar Wasm module.
+const owners = grants(ownerConfig);
 const policy = new WebAssembly.Instance(policyModule).exports;
 const yaml = "application/yaml; charset=utf-8";
 const binary = "application/octet-stream";
@@ -73,6 +76,18 @@ export default {
   async fetch(request, env) {
     const head = request.method === "HEAD";
     const { pathname, search: raw } = new URL(request.url);
+    if (request.method === "POST" && pathname.startsWith("/v1/publish/")) {
+      const parts = pathname.split("/");
+      const [, , , name, version, commit] = parts;
+      if (parts.length !== 6 || raw || !validName(name) ||
+          !valid(version, policy.versionStep, policy.completeVersion)) return failure(400);
+      try {
+        return await submit(request, env, policy, owners, name, version, commit);
+      } catch {
+        console.error({ event: "publication_unavailable" });
+        return failure(503);
+      }
+    }
     if (!head && request.method !== "GET") return failure(405);
     if (pathname === "/" || pathname === "/v1")
       return new Response(null, { status: 308, headers: { Location: "/v1/" } });

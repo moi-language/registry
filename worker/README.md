@@ -3,7 +3,9 @@
 The Worker streams releases from the existing `moil-registry` R2 bucket.
 It serves GET and HEAD requests. Publishing still goes through reviewed
 releases and the separate R2 publisher. No CGI server, database, S3 access
-key or private token is needed by the running Worker.
+key or private token is needed for downloads. The optional submission
+endpoint requires GitHub OAuth. See [publisher setup](../PUBLISHING.md)
+or PUBLISHING.md in the prebuilt archive.
 
 ## Start the prebuilt demo
 
@@ -77,11 +79,12 @@ Package manifests and the public catalog remain YAML.
 
 - Only catalog files, content-addressed source blobs and versioned archives,
   checksums and manifests are routed. A missing catalog returns 503.
-  A missing package returns 404. Writes return 405.
+  A missing package returns 404. Direct changes to catalog objects return 405.
 - Search supports `/v1/search?q=math` and `/cgi-bin/search?q=math`.
   It matches case-sensitive identifier fragments in the formatVersion 1
   catalog. Search rejects catalogs above 8 MiB. Downloads are streamed.
-- The preview has no account enrollment, publisher permissions, authenticated
-  upload API or automatic rollback. Use one reviewed publication workflow.
+- Submission uses exact package ownership and public Git commits. Only
+  reviewed releases enter the catalog. There is no self-service enrollment,
+  direct upload to production or automatic rollback.
   Validate production permissions, signed uploads, monitoring, traffic
   limits, backup and restoration before announcing public availability.

@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { grants, submit } from "./publication.mjs";
 import { start } from "./local.mjs";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
@@ -17,6 +18,8 @@ test("deployed Worker bundle and local R2", async t => {
     await result.body?.cancel();
   };
   await status("/v1/index", 503);
+  await status("/v1/publish/demo.math/1.0.0/" + "a".repeat(40), 503, { method: "POST" });
+  await status("/v1/publish/invalid../1.0.0/xyz", 400, { method: "POST" });
   await status("/v1/search", 503);
   await bucket.put("v1/index", "\n");
   await bucket.put("v1/index.html", "<title>Moi Registry</title>");
@@ -82,3 +85,50 @@ test("mpkg consumes the exported demo.math release through the Worker",
     await client("fetch", "--offline", "--locked");
     await client("check", "--offline", "--locked");
   });
+
+
+test("GitHub owner check and conditional publication queue", async t => {
+  const { runtime, bucket } = await start();
+  t.after(() => runtime.dispose());
+  const { instance } = await WebAssembly.instantiate(await readFile("policy.wasm"));
+  const owners = grants('demo.math: "123 example/math"\n');
+  assert.throws(() => grants('demo: "1 a/b"\ndemo: "2 a/c"'));
+  assert.throws(() => grants('demo: "1 ../x"'));
+  const env = { REGISTRY: bucket, GITHUB_CLIENT_ID: "app", GITHUB_CLIENT_SECRET: "fixture" };
+  const token = "gho_" + "x".repeat(36);
+  const commit = "a".repeat(40);
+  const identity = { app: { client_id: "app" }, scopes: [], user: { id: 123 } };
+  const send = async (url, options) => {
+    if (url === "https://api.github.com/applications/app/token") {
+      assert.equal(JSON.parse(options.body).access_token, token);
+      return Response.json(identity);
+    }
+    assert.equal(url, "https://api.github.com/repos/example/math/git/commits/" + commit);
+    assert.equal(options.headers.Authorization, undefined);
+    return Response.json({ sha: commit });
+  };
+  const post = (access = token, http = send) => submit(new Request("https://registry.example/", {
+    method: "POST", headers: { Authorization: "Bearer " + access },
+  }), env, instance.exports, owners, "demo.math", "1.0.0", commit, http);
+  assert.equal((await post("invalid")).status, 401);
+  assert.equal((await post(token, async () => new Response(null, { status: 404 }))).status, 401);
+  identity.scopes = ["repo"];
+  assert.equal((await post()).status, 401);
+  identity.scopes = [];
+  identity.app.client_id = "other";
+  assert.equal((await post()).status, 401);
+  identity.app.client_id = "app";
+  identity.user.id = 321;
+  assert.equal((await post()).status, 403);
+  assert.equal((await bucket.list()).objects.length, 0);
+  identity.user.id = 123;
+  const results = await Promise.all([post(), post()]);
+  assert.deepEqual(results.map(x => x.status).sort(), [202, 409]);
+  const queued = await bucket.get("requests/demo.math/1.0.0/" + commit + ".yaml");
+  const receipt = await queued.text();
+  assert.match(receipt, /ownerId: "123"/);
+  assert.equal(receipt.includes(token), false);
+  assert.equal(await bucket.head("v1/index"), null);
+  await bucket.put("v1/packages/demo.math/1.0.0/mpkg.yaml", "published");
+  assert.equal((await post()).status, 409);
+});

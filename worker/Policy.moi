@@ -40,9 +40,22 @@ public func responseStatus(required: bool, found: bool, unchanged: bool): int {
     return 200
 }
 
+// Only an authenticated account with an exact, reviewed package grant
+// can queue a public commit. A release already visible in R2 is immutable.
+public func publicationStatus(authenticated: bool, owns: bool, exists: bool): int {
+    if !authenticated { return 401 }
+    if !owns { return 403 }
+    if exists { return 409 }
+    return 202
+}
+
 func main(): int {
     if completeName(nameStep(0, 48)) || !completeName(nameStep(0, 97)) { return 1 }
     if versionStep(5, 48) != -1 || !completeVersion(versionStep(20, 48)) { return 2 }
     if responseStatus(true,false,false) != 503 { return 3 }
+    if publicationStatus(false,true,false) != 401 { return 4 }
+    if publicationStatus(true,false,false) != 403 { return 5 }
+    if publicationStatus(true,true,true) != 409 { return 6 }
+    if publicationStatus(true,true,false) != 202 { return 7 }
     return 0
 }

@@ -2,9 +2,10 @@
 
 The [serverless package](worker/README.md) runs on Cloudflare Workers
 with the existing R2 bucket. A Linux deployment runs Moi bytecode under
-BusyBox HTTPD. Both serve a read-only API and a static catalog. The SDK reads the original v1 index
+BusyBox HTTPD. Both serve a download API and a static catalog. The SDK reads the original v1 index
 and verifies each downloaded source against the lock. Publishing is a
-reviewed operation via GitHub Actions. The public server has no write token.
+reviewed operation via GitHub Actions. The Worker also accepts [OAuth-authenticated publication requests](PUBLISHING.md)
+when enabled. The Linux download server remains read-only.
 
 | GET | Response |
 | --- | --- |
@@ -34,6 +35,7 @@ bash ./build.sh "$MPKG_REPO" build/registry
 image=build/registry/registry.mlbc
 bash ./test.sh "$image"
 bash ./test-r2.sh
+bash ./test-review.sh "$image"
 bash ./catalog.sh releases "$image" build/public
 bash ./serve.sh "$image" build/public
 ```
@@ -61,8 +63,8 @@ from another shell. For a remote mirror use HTTPS.
    Publishing to a local directory does not upload a package.
 2. Run the **Moi Registry** workflow without enabling publication. It
    builds the two Moi programs, tests the HTTP service in isolation,
-   and uploads the Linux archive. The pinned mpkg commit must already
-   be available in moislang/mpkg.
+   and uploads the Linux archive. The pinned inputs come from moislang/moil, moislang/packaging and
+   moislang/mpkg. The CI uses a verified preview.10 CLI with the pinned library.
 3. Protect the GitHub environment `registry-production`. Set the variable
    `R2_ACCOUNT_ID` and the secrets `MOIL_BKTREGISTRY_ACCESS_KEY_ID`
    and `MOIL_BKTREGISTRY_SECRET_ACCESS_KEY` for a read/write S3 credential

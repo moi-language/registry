@@ -7,7 +7,7 @@ on:
         type: boolean
         default: false
       deployWorker:
-        description: Deploy the tested read-only Worker to Cloudflare
+        description: Deploy the tested Registry Worker to Cloudflare
         type: boolean
         default: false
 
@@ -78,6 +78,7 @@ jobs:
           image=build/host/libexec/mpkg/registry.mlbc
           REGISTRY_DEMO_DIR="$PWD/build/registry-demo" bash ./test.sh "$image"
           bash ./test-r2.sh
+          bash ./test-review.sh "$image"
           bash ./catalog.sh releases "$image" build/public
           tar -czf build/registry-linux-x86_64.tar.gz -C build public host/libexec/mpkg/registry.mlbc -C "$PWD" serve.sh
       - name: Exercise the serverless bundle against local R2

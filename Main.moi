@@ -7,6 +7,7 @@ import moilang.library.text.Strings
 import mpkg.PackageCatalog
 import mpkg.PackageLock
 import mpkg.Yaml
+import mpkg.Project
 
 // The publication job supplies a private staging directory. Only the
 // validated release inventory, archives and immutable blobs are served.
@@ -98,8 +99,52 @@ class Registry {
     }
 }
 
+// Review an immutable GitHub commit against the current owner grant.
+// A revocation takes effect even for a receipt that was queued earlier.
+func review(name: string, version: string, commit: string, inspectProject: bool): int {
+    let catalog = PackageCatalog()
+    if !catalog.validName(name) || catalog.version(version,false) < 0 { return 1 }
+    let hash = textBytes(commit)
+    if hash.len() != 40 { return 1 }
+    var i = 0
+    while i < hash.len() {
+        if (hash[i] < 48 || hash[i] > 57) && (hash[i] < 97 || hash[i] > 102) { return 1 }
+        i = i + 1
+    }
+    let project = Project("")
+    let lines = catalog.split(project.read("owners.yaml"),10)
+    var repository = ""
+    var account = ""
+    i = 0
+    while i < lines.len() {
+        if Strings.startsWith(lines[i],name + ": ") {
+            if repository != "" { return 1 }
+            let values = catalog.split(lines[i],34)
+            if values.len() != 2 || lines[i] != name + ": \"" + values[1] + "\"" { return 1 }
+            let fields = catalog.split(values[1],32)
+            if fields.len() != 2 { return 1 }
+            account = fields[0]
+            repository = fields[1]
+        }
+        i = i + 1
+    }
+    if repository == "" { return 1 }
+    let expected = "formatVersion: 1\npackage: " + name + "\nversion: " + version +
+        "\nownerId: \"" + account + "\"\nrepository: " + repository + "\ncommit: \"" + commit + "\"\n"
+    if !catalog.sameString(project.read("request.yaml"),expected) { return 1 }
+    if inspectProject {
+        if !project.load() || project.manifest != "mpkg.yaml" || project.root != name ||
+            project.version != version || project.source != "." || project.libraries != "" { return 1 }
+    }
+    Console.printline(repository)
+    return 0
+}
+
 func main(): int {
     let args = ProcessArguments.all()
+    if args.len() == 4 && (args[0] == "receipt" || args[0] == "review") {
+        return review(args[1],args[2],args[3],args[0] == "review")
+    }
     if args.len() == 1 && args[0] == "export" {
         if Registry().render(true,"") { return 0 }
         Console.printline("registry: invalid index, duplicate release or damaged source")
