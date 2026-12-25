@@ -1,0 +1,20 @@
+{
+  "name": "moi-registry-worker-tools",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "compile": "moil build Policy.moi --wasm -o policy.wasm",
+    "build": "npm run compile && cf build",
+    "test": "npm run build && node --test worker.test.mjs",
+    "start": "node local.mjs demo",
+    "dev": "npm run build && node local.mjs",
+    "preview": "cf deploy --prebuilt --dry-run",
+    "deploy": "npm test && cf deploy --prebuilt"
+  },
+  "devDependencies": {
+    "@cloudflare/vite-plugin": "2.2.3",
+    "cf": "1.4.0",
+    "miniflare": "5.20261217.1",
+    "vite": "8.4.6"
+  }
+}

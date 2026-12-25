@@ -1,0 +1,84 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { start } from "./local.mjs";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+test("deployed Worker bundle and local R2", async t => {
+  const { runtime, bucket, origin } = await start();
+  t.after(() => runtime.dispose());
+  const get = (path, init) => fetch(origin + path, init);
+  const status = async (path, expected, init) => {
+    const result = await get(path, init);
+    assert.equal(result.status, expected, path);
+    await result.body?.cancel();
+  };
+  await status("/v1/index", 503);
+  await status("/v1/search", 503);
+  await bucket.put("v1/index", "\n");
+  await bucket.put("v1/index.html", "<title>Moi Registry</title>");
+  await bucket.put("v1/private", "hidden");
+  await status("/v1/private", 404);
+  await status("/v1/index", 405, { method: "PUT", body: "changed" });
+  await status("/v1/index", 405, { method: "POST" });
+  await status("/v1/", 200);
+  const index = await get("/v1/index");
+  assert.equal(await index.text(), "\n");
+  assert.match(index.headers.get("etag"), /^".+"$/);
+  await status("/v1/index", 304, { headers: { "If-None-Match": index.headers.get("etag") } });
+  await status("/v1/index", 200, { method: "HEAD" });
+  await bucket.put("v1/index.yaml", "formatVersion: 1\npackages: []\n");
+  const empty = "formatVersion: 1\npackages: []\n";
+  assert.equal(await (await get("/v1/search?q=math")).text(), empty);
+  const first = '  - name: "demo.math"\n    version: "1.0.0"\n';
+  const second = '  - name: "demo.other"\n    version: "1.0.0"\n';
+  const prefix = "formatVersion: 1\npackages:\n";
+  await bucket.put("v1/index.yaml", prefix + first + second);
+  assert.equal(await (await get("/v1/search")).text(), prefix + first + second);
+  assert.equal(await (await get("/cgi-bin/search?q=other")).text(), prefix + second);
+  assert.equal(await (await get("/v1/search?q=math")).text(), prefix + first);
+  for (const q of ["1", "a.", "a..b", "x&q=z", "%2f", "a".repeat(129), "mois.compiler"])
+    await status("/v1/search?q=" + q, 400);
+  await bucket.put("v1/index.yaml", "not a catalog");
+  await status("/v1/search?q=x", 503);
+
+  const file = "v1/.moil-" + "a".repeat(64) + "-Answer.moipkg";
+  await bucket.put(file, "source");
+  assert.equal(await (await get("/" + file)).text(), "source");
+  const archive = "v1/packages/demo.math/1.0.0/demo.math-1.0.0.tar.gz";
+  await bucket.put(archive, new Uint8Array([0, 128, 255]));
+  const response = await get("/" + archive);
+  assert.match(response.headers.get("cache-control"), /immutable/);
+  assert.deepEqual([...new Uint8Array(await response.arrayBuffer())], [0,128,255]);
+  for (const version of ["01.0.0", "1.0", "1.0.10000", "1.2.3.4"]) {
+    const path = "v1/packages/demo.math/" + version + "/mpkg.yaml";
+    await bucket.put(path, "invalid");
+    await status("/" + path, 404);
+  }
+});
+
+test("mpkg consumes the exported demo.math release through the Worker",
+  { skip: !process.env.REGISTRY_FIXTURE }, async t => {
+    const { runtime, origin } = await start(process.env.REGISTRY_FIXTURE);
+    const cwd = await mkdtemp(join(tmpdir(), "mpkg-worker-"));
+    t.after(async () => {
+      await runtime.dispose();
+      await rm(cwd, { recursive: true, force: true });
+    });
+    const env = { ...process.env, MOIL_REGISTRY: origin + "/v1" };
+    const run = promisify(execFile);
+    const client = (...args) => process.platform === "win32"
+      ? run("powershell.exe", ["-NoProfile", "-File", env.MPKG_PS1, ...args], { cwd, env })
+      : run("mpkg", args, { cwd, env });
+    const search = await fetch(env.MOIL_REGISTRY + "/search?q=math");
+    assert.match(await search.text(), /name: "demo.math"/);
+    await client("init", "sample");
+    await client("add", "demo.math");
+    assert.match(await readFile(join(cwd, "mpkg.yaml"), "utf8"), /demo.math: "\^1\.0\.0"/);
+    await writeFile(join(cwd, "Main.moi"), "package sample\nimport demo.math.Answer\nfunc main(): int { return Answer().value() }\n");
+    await client("fetch", "--offline", "--locked");
+    await client("check", "--offline", "--locked");
+  });

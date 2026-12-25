@@ -1,0 +1,113 @@
+name: Moi Registry
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Update the reviewed moil-registry R2 catalog
+        type: boolean
+        default: false
+      deployWorker:
+        description: Deploy the tested read-only Worker to Cloudflare
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: moi-registry
+  cancel-in-progress: false
+
+jobs:
+  registry:
+    if: github.ref_name == github.event.repository.default_branch && github.ref_type == 'branch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    environment: ${{ (inputs.publish || inputs.deployWorker) && 'registry-production' || 'registry-preview' }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - id: client
+        run: |
+          for project in packaging moil; do
+            sha=$(cat "$project.revision")
+            [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
+            echo "$project=$sha" >> "$GITHUB_OUTPUT"
+          done
+          revision=$(cat mpkg.revision)
+          [[ "$revision" =~ ^[0-9a-f]{40}$ ]] || exit 1
+          echo "revision=$revision" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: moislang/mpkg
+          ref: ${{ steps.client.outputs.revision }}
+          path: build/mpkg-client
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: moislang/moil
+          ref: ${{ steps.client.outputs.moil }}
+          path: build/moil
+          sparse-checkout: bootstrap/library
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: moislang/packaging
+          ref: ${{ steps.client.outputs.packaging }}
+          path: build/packaging
+          persist-credentials: false
+      - name: Install verified CLI and client launcher
+        run: |
+          mkdir -p build/host/bin
+          (cd build/host/bin && bash ../../packaging/scripts/download.sh compiler 0.1.0-preview.10 linux-x86_64 e6fe73b0f0f00c5ca66ed1e797b3893bd8c3ca0be244937cf6206e5e0f6e3c2f && tar -xzf moil-*.tar.gz)
+          cp build/packaging/mpkg build/host/bin/
+          chmod +x build/host/bin/mpkg
+          echo "$PWD/build/host/bin" >> "$GITHUB_PATH"
+          echo "MOIL_LIBRARY_ROOT=$PWD/build/moil/bootstrap/library" >> "$GITHUB_ENV"
+          container=$(docker create busybox:1.37.0@sha256:5b0da975d434fb4475a57a353c505122dffbe8b066b7414a3a4391e20bc41028)
+          docker cp "$container:/bin/busybox" build/host/bin/busybox
+          docker rm "$container"
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Verify HTTP downloads and export the catalog
+        run: |
+          bash ./build.sh build/mpkg-client build/host/libexec/mpkg
+          image=build/host/libexec/mpkg/registry.mlbc
+          REGISTRY_DEMO_DIR="$PWD/build/registry-demo" bash ./test.sh "$image"
+          bash ./test-r2.sh
+          bash ./catalog.sh releases "$image" build/public
+          tar -czf build/registry-linux-x86_64.tar.gz -C build public host/libexec/mpkg/registry.mlbc -C "$PWD" serve.sh
+      - name: Exercise the serverless bundle against local R2
+        working-directory: worker
+        run: |
+          npm ci --ignore-scripts
+          REGISTRY_FIXTURE="$GITHUB_WORKSPACE/build/registry-demo" npm test
+          npm run preview
+          bash pack.sh "$GITHUB_WORKSPACE/build/registry-demo" "$GITHUB_WORKSPACE/build/registry-worker.tar.gz"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: registry-worker
+          path: build/registry-worker.tar.gz
+          if-no-files-found: error
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: registry-linux-x86_64
+          path: build/registry-linux-x86_64.tar.gz
+          if-no-files-found: error
+      - name: Publish immutable packages and update discovery
+        if: inputs.publish
+        env:
+          R2_ACCOUNT_ID: ${{ vars.R2_ACCOUNT_ID }}
+          MOIL_BKTREGISTRY_ACCESS_KEY_ID: ${{ secrets.MOIL_BKTREGISTRY_ACCESS_KEY_ID }}
+          MOIL_BKTREGISTRY_SECRET_ACCESS_KEY: ${{ secrets.MOIL_BKTREGISTRY_SECRET_ACCESS_KEY }}
+        run: bash ./r2.sh build/public
+      - name: Deploy the verified Worker bundle
+        if: inputs.deployWorker
+        working-directory: worker
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.R2_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: node_modules/.bin/cf deploy --prebuilt

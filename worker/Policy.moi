@@ -1,0 +1,48 @@
+package registry
+
+// Standalone Wasm has scalar parameters. The host feeds UTF-16 code units
+// one at a time. A negative state rejects the entire identifier.
+public func nameStep(state: int, code: int): int {
+    if state < 0 || state >= 256 { return -1 }
+    let first = (state & 1) == 0
+    let next = (state & 254) + 2
+    if code == 46 && !first { return next }
+    if code == 95 || (code >= 65 && code <= 90) || (code >= 97 && code <= 122) { return next + 1 }
+    if !first && code >= 48 && code <= 57 { return next + 1 }
+    return -1
+}
+
+public func completeName(state: int): bool {
+    return state > 0 && (state & 1) == 1
+}
+
+// Each numeric component contains one to four digits without leading zeroes.
+// State 5 represents a component consisting of a single zero.
+public func versionStep(state: int, code: int): int {
+    if state < 0 { return -1 }
+    let digits = state % 10
+    if code == 46 && digits > 0 && state < 20 { return state - digits + 10 }
+    if code < 48 || code > 57 || digits >= 4 { return -1 }
+    if digits == 0 && code == 48 { return state + 5 }
+    return state + 1
+}
+
+public func completeVersion(state: int): bool {
+    return state >= 21 && state <= 25
+}
+
+// Refuse a missing client index explicitly. A 404 tells mpkg that the
+// registry is initialized and has no releases.
+public func responseStatus(required: bool, found: bool, unchanged: bool): int {
+    if !found && required { return 503 }
+    if !found { return 404 }
+    if unchanged { return 304 }
+    return 200
+}
+
+func main(): int {
+    if completeName(nameStep(0, 48)) || !completeName(nameStep(0, 97)) { return 1 }
+    if versionStep(5, 48) != -1 || !completeVersion(versionStep(20, 48)) { return 2 }
+    if responseStatus(true,false,false) != 503 { return 3 }
+    return 0
+}

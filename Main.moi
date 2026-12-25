@@ -1,0 +1,127 @@
+package mpkg
+
+import moilang.library.runtime.Runtime
+import moilang.library.runtime.process.ProcessArguments
+import moilang.library.io.Console
+import moilang.library.text.Strings
+import mpkg.PackageCatalog
+import mpkg.PackageLock
+import mpkg.Yaml
+
+// The publication job supplies a private staging directory. Only the
+// validated release inventory, archives and immutable blobs are served.
+class Registry {
+    private var catalog: PackageCatalog
+    private var lock: PackageLock
+    private var releases: string[] = []
+    private var entries: string = ""
+    private var links: string = ""
+    private var plan: string = ""
+
+    public constructor() {
+        catalog = PackageCatalog()
+        lock = PackageLock()
+    }
+
+    private method release(fields: string[], withdrawn: bool, publish: bool, query: string): bool {
+        let root = fields[0]
+        let version = fields[1]
+        let prefix = root + "-" + version
+        let path = "packages/" + root + "/" + version + "/"
+        var manifest = "formatVersion: 1\nname: " + Yaml.quote(root) + "\nversion: " + Yaml.quote(version)
+        manifest = manifest + "\nrootPackage: " + Yaml.quote(root) + "\nsourceDir: \".\"\n"
+        var i = 4
+        if fields.len() > i { manifest = manifest + "dependencies:\n" }
+        while i < fields.len() {
+            let dependency = fields[i]
+            if Strings.contains(manifest,"\n  " + dependency + ": ") { return false }
+            manifest = manifest + "  " + dependency + ": " + Yaml.quote(fields[i+1]) + "\n"
+            i = i + 2
+        }
+        let symbols = this.catalog.split(fields[2],44)
+        let hashes = this.catalog.split(fields[3],44)
+        var exports = ""
+        i = 0
+        while i < symbols.len() {
+            let file = this.lock.blob(symbols[i],hashes[i])
+            if publish {
+                if !this.lock.verified(file,hashes[i]) { return false }
+                this.plan = this.plan + root + " " + version + " " + symbols[i] + " " + file + "\n"
+            }
+            exports = exports + "      - name: " + Yaml.quote(symbols[i]) + "\n        sha256: " + Yaml.quote(hashes[i]) + "\n"
+            i = i + 1
+        }
+        if publish && !Runtime.writeText(prefix + ".yaml",manifest) { return false }
+        if withdrawn || !Strings.contains(root,query) { return true }
+        let archive = path + prefix + ".tar.gz"
+        this.entries = this.entries + "  - name: " + Yaml.quote(root) + "\n    version: " + Yaml.quote(version)
+        this.entries = this.entries + "\n    manifest: " + Yaml.quote(path + "mpkg.yaml") + "\n    archive: " + Yaml.quote(archive)
+        this.entries = this.entries + "\n    checksum: " + Yaml.quote(path + "checksum.sha256") + "\n    exports:\n" + exports
+        // validRow restricts every interpolated value to ASCII identifiers or version digits.
+        this.links = this.links + "<li><strong>" + root + "</strong> " + version + " · <a href=\"" + archive + "\">tar.gz</a> · <a href=\"" + path + "mpkg.yaml\">manifest</a> · <a href=\"" + path + "checksum.sha256\">SHA-256</a></li>\n"
+        return true
+    }
+
+    public method render(publish: bool, query: string): bool {
+        if !Runtime.fileExists("index") { return false }
+        let lines = this.catalog.split(bytesText(Runtime.readBytes("index")),10)
+        var i = 0
+        while i < lines.len() {
+            let fields = this.catalog.split(lines[i],32)
+            if fields.len() == 0 { return false }
+            let withdrawn = fields[0] == "!"
+            var j = 0
+            if withdrawn { j = 1 }
+            var row = ""
+            while j < fields.len() {
+                if row != "" { row = row + " " }
+                row = row + fields[j]
+                j = j + 1
+            }
+            if !this.catalog.validRow(row) { return false }
+            let values = this.catalog.split(row,32)
+            if this.catalog.find(this.releases,values[0],values[1]) >= 0 { return false }
+            this.releases.push(row)
+            if !this.release(values,withdrawn,publish,query) { return false }
+            i = i + 1
+        }
+        var yaml = "formatVersion: 1\npackages:"
+        if this.entries == "" { yaml = yaml + " []\n" }
+        else { yaml = yaml + "\n" + this.entries }
+        if !publish {
+            Console.printline("Content-Type: application/yaml; charset=utf-8\r\nCache-Control: no-store\r\n\r\n" + yaml)
+            return true
+        }
+        let html = "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>Moi Registry</title><style>body{font:1.1rem/1.7 system-ui;max-width:52rem;margin:6vh auto;padding:1rem;color:#173338}a{color:#00685e}li{padding:1rem 0;border-bottom:1px solid #ccc}ul{padding:0;list-style:none}input{font:inherit;padding:.4rem}</style><h1>Moi Registry</h1><p><code>mpkg add &lt;name&gt;</code> · <a href=\"index.yaml\">YAML</a></p><label>Find a package <input type=\"search\" id=\"q\"></label><ul>"
+        let end = "</ul><script>document.querySelector('#q').oninput=function(){for(const item of document.querySelectorAll('li'))item.hidden=!item.querySelector('strong').textContent.includes(this.value)}</script></html>\n"
+        return Runtime.writeText("index.yaml",yaml) && Runtime.writeText("index.html",html + this.links + end) && Runtime.writeText("inventory",this.plan)
+    }
+}
+
+func main(): int {
+    let args = ProcessArguments.all()
+    if args.len() == 1 && args[0] == "export" {
+        if Registry().render(true,"") { return 0 }
+        Console.printline("registry: invalid index, duplicate release or damaged source")
+        return 1
+    }
+    if args.len() != 1 || args[0] != "search" { return 2 }
+    if Runtime.environment("REQUEST_METHOD") != "GET" {
+        Console.printline("Status: 405 Method Not Allowed\r\nAllow: GET\r\nContent-Type: text/plain\r\n\r\nGET required")
+        return 0
+    }
+    let raw = Runtime.environment("QUERY_STRING")
+    var query = ""
+    if raw != "" && raw != "q=" {
+        let parts = PackageCatalog().split(raw,61)
+        if parts.len() != 2 || parts[0] != "q" || raw != "q=" + parts[1] || !PackageCatalog().validName(parts[1]) {
+            Console.printline("Status: 400 Bad Request\r\nContent-Type: text/plain\r\n\r\nExpected q=identifier")
+            return 0
+        }
+        query = parts[1]
+    }
+    if !Registry().render(false,query) {
+        Console.printline("Status: 503 Service Unavailable\r\nContent-Type: text/plain\r\n\r\nInvalid catalog")
+    }
+    return 0
+}

@@ -1,0 +1,7 @@
+.cloudflare/
+node_modules/
+policy.wasm
+dist/
+.env*
+.dev.vars*
+demo/
