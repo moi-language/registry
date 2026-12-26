@@ -13,7 +13,7 @@ mkdir store author consumer
 export MOIL_REGISTRY="$work/store"
 cd author
 printf 'formatVersion: 1\nrootPackage: demo.math\nversion: "1.0.0"\n' >mpkg.yaml
-printf 'package demo.math\nclass Answer { public constructor() {} public method value(): int { return 42 } }\n' > Answer.moi
+printf 'package demo.math\npublic class Answer { public constructor() {} public method value(): int { return 42 } }\n' > Answer.moi
 mpkg publish --manifest Answer.moi
 if mpkg publish --manifest Answer.moi; then exit 1; fi
 cd ..
