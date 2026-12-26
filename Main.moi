@@ -1,6 +1,7 @@
 package mpkg
 
-import moilang.library.runtime.Runtime
+import moilang.library.runtime.files.Files
+import moilang.library.runtime.variables.EnvironmentVariables
 import moilang.library.runtime.process.ProcessArguments
 import moilang.library.io.Console
 import moilang.library.text.Strings
@@ -50,7 +51,7 @@ class Registry {
             }
             i = i + 1
         }
-        if publish && !Runtime.writeText(prefix + ".yaml",manifest) { return false }
+        if publish && !Files.writeText(prefix + ".yaml",manifest) { return false }
         if withdrawn || !Strings.contains(root,query) { return true }
         let archive = path + prefix + ".tar.gz"
         this.entries = this.entries + root + " " + version + "\n"
@@ -60,8 +61,8 @@ class Registry {
     }
 
     public method render(publish: bool, query: string): bool {
-        if !Runtime.fileExists("index") { return false }
-        let lines = this.catalog.split(bytesText(Runtime.readBytes("index")),10)
+        if !Files.exists("index") { return false }
+        let lines = this.catalog.split(bytesText(Files.readBytes("index")),10)
         var i = 0
         while i < lines.len() {
             let fields = this.catalog.split(lines[i],32)
@@ -88,7 +89,7 @@ class Registry {
         }
         let html = "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>Moi Registry</title><style>body{font:1.1rem/1.7 system-ui;max-width:52rem;margin:6vh auto;padding:1rem;color:#173338}a{color:#00685e}li{padding:1rem 0;border-bottom:1px solid #ccc}ul{padding:0;list-style:none}input{font:inherit;padding:.4rem}</style><h1>Moi Registry</h1><p><code>mpkg add &lt;name&gt;</code></p><label>Find a package <input type=\"search\" id=\"q\"></label><ul>"
         let end = "</ul><script>document.querySelector('#q').oninput=function(){for(const item of document.querySelectorAll('li'))item.hidden=!item.querySelector('strong').textContent.includes(this.value)}</script></html>\n"
-        return Runtime.writeText("index.html",html + this.links + end) && Runtime.writeText("inventory",this.plan)
+        return Files.writeText("index.html",html + this.links + end) && Files.writeText("inventory",this.plan)
     }
 }
 
@@ -143,11 +144,11 @@ func main(): int {
         return 1
     }
     if args.len() != 1 || args[0] != "search" { return 2 }
-    if Runtime.environment("REQUEST_METHOD") != "GET" {
+    if EnvironmentVariables.get("REQUEST_METHOD") != "GET" {
         Console.printline("Status: 405 Method Not Allowed\r\nAllow: GET\r\nContent-Type: text/plain\r\n\r\nGET required")
         return 0
     }
-    let raw = Runtime.environment("QUERY_STRING")
+    let raw = EnvironmentVariables.get("QUERY_STRING")
     var query = ""
     if raw != "" && raw != "q=" {
         let parts = PackageCatalog().split(raw,61)

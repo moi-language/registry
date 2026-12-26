@@ -2,7 +2,7 @@
 
 The [serverless package](worker/README.md) runs on Cloudflare Workers
 with the existing R2 bucket. A Linux deployment runs Moi bytecode under
-BusyBox HTTPD. The Worker sends readers to [MoiDoks](https://moislang.github.io/moidoks/pacotes/). Linux exports a standalone catalog. The SDK reads the original v1 index
+BusyBox HTTPD. The Worker sends readers to [MoiDoks](https://moislang.github.io/moidoks/packages/). Linux exports a standalone catalog. The SDK reads the original v1 index
 and verifies each downloaded source against the lock. Publishing is a
 reviewed operation via GitHub Actions. The Worker also accepts [OAuth-authenticated publication requests](PUBLISHING.md)
 when enabled. The Linux download server remains read-only.

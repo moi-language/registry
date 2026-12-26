@@ -30,7 +30,7 @@ test("deployed Worker bundle and local R2", async t => {
   for (const page of ["/", "/v1/", "/v1/index.html"]) {
     const redirect = await get(page, { redirect: "manual" });
     assert.equal(redirect.status, 302);
-    assert.equal(redirect.headers.get("location"), "https://moislang.github.io/moidoks/pacotes/");
+    assert.equal(redirect.headers.get("location"), "https://moislang.github.io/moidoks/packages/");
   }
   const index = await get("/v1/index");
   assert.equal(await index.text(), "\n");

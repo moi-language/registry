@@ -80,7 +80,7 @@ export default {
     if (!head && request.method !== "GET") return failure(405);
     if (["/", "/v1", "/v1/", "/v1/index.html"].includes(pathname))
       return new Response(null, { status: 302, headers: {
-        Location: "https://moislang.github.io/moidoks/pacotes/", "Cache-Control": "no-cache",
+        Location: "https://moislang.github.io/moidoks/packages/", "Cache-Control": "no-cache",
       }});
     try {
       if (pathname === "/v1/search" || pathname === "/cgi-bin/search") {
