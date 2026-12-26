@@ -14,7 +14,7 @@ cd "$work"
 cp "$dir/worker/owners.yaml" .
 origin=${MOI_RECEIPT_BASE:-https://pub-aad4f2f2b08d47fe9c3ea1c04b421152.r2.dev}
 curl -q -fsS --proto '=https' --max-time 30 --max-filesize 2048 \
-    "$origin/requests/$name/$version/$commit.yaml" -o request.yaml
+    "$origin/requests/$name/$version/$commit.txt" -o request.txt
 repo=$(moil "$image" run receipt "$name" "$version" "$commit")
 [[ $repo =~ ^[a-zA-Z0-9-]+/[a-zA-Z0-9_-][a-zA-Z0-9_.-]*$ ]]
 git init -q --bare source.git
@@ -39,7 +39,7 @@ moil "$image" run review "$name" "$version" "$commit"
 cp -R "$dir/releases" candidate
 target="candidate/$number-$name-$version"
 mkdir "$target"
-cp mpkg.yaml ./*.moi request.yaml "$target/"
+cp mpkg.yaml ./*.moi request.txt "$target/"
 bash "$dir/catalog.sh" candidate "$image" public
 mkdir "$dest"
 cp "$target"/* "$dest/"

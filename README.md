@@ -2,7 +2,7 @@
 
 The [serverless package](worker/README.md) runs on Cloudflare Workers
 with the existing R2 bucket. A Linux deployment runs Moi bytecode under
-BusyBox HTTPD. Both serve a download API and a static catalog. The SDK reads the original v1 index
+BusyBox HTTPD. The Worker sends readers to [MoiDoks](https://moislang.github.io/moidoks/pacotes/). Linux exports a standalone catalog. The SDK reads the original v1 index
 and verifies each downloaded source against the lock. Publishing is a
 reviewed operation via GitHub Actions. The Worker also accepts [OAuth-authenticated publication requests](PUBLISHING.md)
 when enabled. The Linux download server remains read-only.
@@ -10,12 +10,12 @@ when enabled. The Linux download server remains read-only.
 | GET | Response |
 | --- | --- |
 | `/v1/` | Searchable package page on Linux |
-| `/cgi-bin/search?q=math` | Active releases in YAML, filtered by an identifier fragment |
-| `/v1/index.yaml` | Active package metadata, hashes and relative archive URLs |
-| `/v1/packages/demo.math/1.0.0/mpkg.yaml` | Reconstructed project manifest |
+| `/cgi-bin/search?q=math` | Active releases as plain text (one name and version per line), filtered by an identifier fragment |
 | `/v1/packages/demo.math/1.0.0/demo.math-1.0.0.tar.gz` | Reproducible source archive |
 | `/v1/packages/demo.math/1.0.0/checksum.sha256` | SHA-256 of the archive |
 | `/v1/index` and `/v1/.moil-*.moipkg` | SDK resolution and content-addressed downloads |
+
+Standalone YAML files are excluded from the public tree. Project manifests stay inside source archives. Retire old standalone objects when upgrading an existing bucket.
 
 R2 serves the static files. Use `/v1/index.html` explicitly on object
 storage. The Worker supports the CGI search path and `/v1/search?q=math`.
@@ -74,8 +74,8 @@ from another shell. For a remote mirror use HTTPS.
 4. Enable `publish` on a second manual run. The uploader requires curl
    with variable expansion and AWS SigV4. Immutable objects are created
    conditionally and a conflict is accepted only for identical bytes.
-   The index uses the previous ETag. The YAML and HTML views follow
-   separately. If those two uploads fail, rerun the same revision.
+   The index uses the previous ETag. The HTML catalog follows separately.
+   If that upload fails, rerun the same revision.
 5. Check the public index and install a released package in a clean
    project. For production use a custom domain. The SDK preview defaults
    to the development endpoint. Override it using `MOIL_REGISTRY`.

@@ -30,9 +30,10 @@ if bash "$dir/export.sh" "$image" store bad; then exit 1; fi
 bash "$dir/serve.sh" "$image" public 127.0.0.1:18081 &
 server=$!
 base=http://127.0.0.1:18081
-curl -fsS --retry 5 --retry-connrefused "$base/v1/index.yaml" | grep -F 'name: "demo.math"'
-curl -fsS "$base/cgi-bin/search?q=math" | grep -F 'name: "demo.math"'
-curl -fsS "$base/cgi-bin/search?q=other" | grep -F 'packages: []'
+curl -fsS --retry 5 --retry-connrefused "$base/v1/index" | grep -F 'demo.math 1.0.0'
+[[ -z $(find public -name '*.yaml') ]]
+curl -fsS "$base/cgi-bin/search?q=math" | grep -Fx 'demo.math 1.0.0'
+[[ -z $(curl -fsS "$base/cgi-bin/search?q=other") ]]
 [[ $(curl -s -o /dev/null -w '%{http_code}' "$base/cgi-bin/search?q=../") == 400 ]]
 [[ $(curl -s -X POST -o /dev/null -w '%{http_code}' "$base/cgi-bin/search") == 405 ]]
 cd consumer

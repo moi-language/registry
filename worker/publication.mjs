@@ -12,7 +12,7 @@ export function grants(yaml) {
 }
 
 const reply = (status, body = null) => new Response(body, {
-  status, headers: { "Cache-Control": "no-store", "Content-Type": "application/yaml" },
+  status, headers: { "Cache-Control": "no-store", "Content-Type": "text/plain" },
 });
 
 export async function submit(request, env, policy, owners, name, version, commit, send = fetch) {
@@ -37,7 +37,7 @@ export async function submit(request, env, policy, owners, name, version, commit
   const owner = owners.get(name);
   const allowed = policy.publicationStatus(authenticated, owner?.id === String(id), false);
   if (allowed !== 202) return reply(allowed);
-  const current = await env.REGISTRY.head("v1/packages/" + name + "/" + version + "/mpkg.yaml");
+  const current = await env.REGISTRY.head("v1/packages/" + name + "/" + version + "/checksum.sha256");
   if (current) return reply(policy.publicationStatus(true, true, true));
 
   const source = await send("https://api.github.com/repos/" + owner.repository + "/git/commits/" + commit, {
@@ -46,11 +46,10 @@ export async function submit(request, env, policy, owners, name, version, commit
   if (source.status === 404 || source.status === 422) return reply(400);
   if (!source.ok) return reply(503);
   if ((await source.json()).sha !== commit) return reply(400);
-  const receipt = "formatVersion: 1\npackage: " + name + "\nversion: " + version +
-    '\nownerId: "' + id + '"\nrepository: ' + owner.repository + '\ncommit: "' + commit + '"\n';
-  const key = "requests/" + name + "/" + version + "/" + commit + ".yaml";
+  const receipt = ["v1", name, version, id, owner.repository, commit].join(" ") + "\n";
+  const key = "requests/" + name + "/" + version + "/" + commit + ".txt";
   const created = await env.REGISTRY.put(key, receipt, {
-    onlyIf: { etagDoesNotMatch: "*" }, httpMetadata: { contentType: "application/yaml" },
+    onlyIf: { etagDoesNotMatch: "*" }, httpMetadata: { contentType: "text/plain" },
   });
-  return created ? reply(202, receipt) : reply(409);
+  return created ? reply(202) : reply(409);
 }

@@ -25,7 +25,6 @@ done <"$work/previous"
 put() {
     local key=$1 condition=$2 mime=application/octet-stream status
     case "$key" in
-        *.yaml) mime=application/yaml ;;
         *.html) mime='text/html; charset=utf-8' ;;
         *.tar.gz) mime=application/gzip ;;
         *.sha256) mime=text/plain ;;
@@ -41,9 +40,8 @@ put() {
     fi
 }
 shopt -s nullglob
-for key in .moil-*.moipkg packages/*/*/*; do
+for key in .moil-*.moipkg packages/*/*/*.tar.gz packages/*/*/checksum.sha256; do
     put "$key" 'If-None-Match: *'
 done
 put index "If-Match: $etag"
-put index.yaml 'Cache-Control: no-cache'
 put index.html 'Cache-Control: no-cache'

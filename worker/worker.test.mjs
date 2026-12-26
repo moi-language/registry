@@ -27,25 +27,34 @@ test("deployed Worker bundle and local R2", async t => {
   await status("/v1/private", 404);
   await status("/v1/index", 405, { method: "PUT", body: "changed" });
   await status("/v1/index", 405, { method: "POST" });
-  await status("/v1/", 200);
+  for (const page of ["/", "/v1/", "/v1/index.html"]) {
+    const redirect = await get(page, { redirect: "manual" });
+    assert.equal(redirect.status, 302);
+    assert.equal(redirect.headers.get("location"), "https://moislang.github.io/moidoks/pacotes/");
+  }
   const index = await get("/v1/index");
   assert.equal(await index.text(), "\n");
   assert.match(index.headers.get("etag"), /^".+"$/);
   await status("/v1/index", 304, { headers: { "If-None-Match": index.headers.get("etag") } });
   await status("/v1/index", 200, { method: "HEAD" });
-  await bucket.put("v1/index.yaml", "formatVersion: 1\npackages: []\n");
-  const empty = "formatVersion: 1\npackages: []\n";
-  assert.equal(await (await get("/v1/search?q=math")).text(), empty);
-  const first = '  - name: "demo.math"\n    version: "1.0.0"\n';
-  const second = '  - name: "demo.other"\n    version: "1.0.0"\n';
-  const prefix = "formatVersion: 1\npackages:\n";
-  await bucket.put("v1/index.yaml", prefix + first + second);
-  assert.equal(await (await get("/v1/search")).text(), prefix + first + second);
-  assert.equal(await (await get("/cgi-bin/search?q=other")).text(), prefix + second);
-  assert.equal(await (await get("/v1/search?q=math")).text(), prefix + first);
+  for (const file of ["v1/index.yaml", "v1/packages/demo.math/1.0.0/mpkg.yaml"]) {
+    await bucket.put(file, "private");
+    await status("/" + file, 404);
+    await status("/" + file, 404, { method: "HEAD" });
+  }
+  assert.equal(await (await get("/v1/search?q=math")).text(), "");
+  const first = "demo.math 1.0.0";
+  const second = "demo.other 1.0.0";
+  const row = name => name + " Answer " + "a".repeat(64) + "\n";
+  await bucket.put("v1/index", row(first) + row(second) + row("! demo.old 1.0.0"));
+  const all = await get("/v1/search");
+  assert.match(all.headers.get("content-type"), /^text\/plain/);
+  assert.equal(await all.text(), first + "\n" + second + "\n");
+  assert.equal(await (await get("/cgi-bin/search?q=other")).text(), second + "\n");
+  assert.equal(await (await get("/v1/search?q=math")).text(), first + "\n");
   for (const q of ["1", "a.", "a..b", "x&q=z", "%2f", "a".repeat(129), "mois.compiler"])
     await status("/v1/search?q=" + q, 400);
-  await bucket.put("v1/index.yaml", "not a catalog");
+  await bucket.put("v1/index", "not a catalog");
   await status("/v1/search?q=x", 503);
 
   const file = "v1/.moil-" + "a".repeat(64) + "-Answer.moipkg";
@@ -77,7 +86,7 @@ test("mpkg consumes the exported demo.math release through the Worker",
       ? run("powershell.exe", ["-NoProfile", "-File", env.MPKG_PS1, ...args], { cwd, env })
       : run("mpkg", args, { cwd, env });
     const search = await fetch(env.MOIL_REGISTRY + "/search?q=math");
-    assert.match(await search.text(), /name: "demo.math"/);
+    assert.match(await search.text(), /demo\.math 1\.0\.0/);
     await client("init", "sample");
     await client("add", "demo.math");
     assert.match(await readFile(join(cwd, "mpkg.yaml"), "utf8"), /demo.math: "\^1\.0\.0"/);
@@ -124,11 +133,11 @@ test("GitHub owner check and conditional publication queue", async t => {
   identity.user.id = 123;
   const results = await Promise.all([post(), post()]);
   assert.deepEqual(results.map(x => x.status).sort(), [202, 409]);
-  const queued = await bucket.get("requests/demo.math/1.0.0/" + commit + ".yaml");
+  const queued = await bucket.get("requests/demo.math/1.0.0/" + commit + ".txt");
   const receipt = await queued.text();
-  assert.match(receipt, /ownerId: "123"/);
+  assert.match(receipt, / 123 example\/math /);
   assert.equal(receipt.includes(token), false);
   assert.equal(await bucket.head("v1/index"), null);
-  await bucket.put("v1/packages/demo.math/1.0.0/mpkg.yaml", "published");
+  await bucket.put("v1/packages/demo.math/1.0.0/checksum.sha256", "published");
   assert.equal((await post()).status, 409);
 });

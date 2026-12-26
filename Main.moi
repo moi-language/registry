@@ -41,7 +41,6 @@ class Registry {
         }
         let symbols = this.catalog.split(fields[2],44)
         let hashes = this.catalog.split(fields[3],44)
-        var exports = ""
         i = 0
         while i < symbols.len() {
             let file = this.lock.blob(symbols[i],hashes[i])
@@ -49,17 +48,14 @@ class Registry {
                 if !this.lock.verified(file,hashes[i]) { return false }
                 this.plan = this.plan + root + " " + version + " " + symbols[i] + " " + file + "\n"
             }
-            exports = exports + "      - name: " + Yaml.quote(symbols[i]) + "\n        sha256: " + Yaml.quote(hashes[i]) + "\n"
             i = i + 1
         }
         if publish && !Runtime.writeText(prefix + ".yaml",manifest) { return false }
         if withdrawn || !Strings.contains(root,query) { return true }
         let archive = path + prefix + ".tar.gz"
-        this.entries = this.entries + "  - name: " + Yaml.quote(root) + "\n    version: " + Yaml.quote(version)
-        this.entries = this.entries + "\n    manifest: " + Yaml.quote(path + "mpkg.yaml") + "\n    archive: " + Yaml.quote(archive)
-        this.entries = this.entries + "\n    checksum: " + Yaml.quote(path + "checksum.sha256") + "\n    exports:\n" + exports
+        this.entries = this.entries + root + " " + version + "\n"
         // validRow restricts every interpolated value to ASCII identifiers or version digits.
-        this.links = this.links + "<li><strong>" + root + "</strong> " + version + " · <a href=\"" + archive + "\">tar.gz</a> · <a href=\"" + path + "mpkg.yaml\">manifest</a> · <a href=\"" + path + "checksum.sha256\">SHA-256</a></li>\n"
+        this.links = this.links + "<li><strong>" + root + "</strong> " + version + " · <a href=\"" + archive + "\">tar.gz</a> · <a href=\"" + path + "checksum.sha256\">SHA-256</a></li>\n"
         return true
     }
 
@@ -86,16 +82,13 @@ class Registry {
             if !this.release(values,withdrawn,publish,query) { return false }
             i = i + 1
         }
-        var yaml = "formatVersion: 1\npackages:"
-        if this.entries == "" { yaml = yaml + " []\n" }
-        else { yaml = yaml + "\n" + this.entries }
         if !publish {
-            Console.printline("Content-Type: application/yaml; charset=utf-8\r\nCache-Control: no-store\r\n\r\n" + yaml)
+            Console.printline("Content-Type: text/plain; charset=utf-8\r\nCache-Control: no-store\r\n\r\n" + this.entries)
             return true
         }
-        let html = "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>Moi Registry</title><style>body{font:1.1rem/1.7 system-ui;max-width:52rem;margin:6vh auto;padding:1rem;color:#173338}a{color:#00685e}li{padding:1rem 0;border-bottom:1px solid #ccc}ul{padding:0;list-style:none}input{font:inherit;padding:.4rem}</style><h1>Moi Registry</h1><p><code>mpkg add &lt;name&gt;</code> · <a href=\"index.yaml\">YAML</a></p><label>Find a package <input type=\"search\" id=\"q\"></label><ul>"
+        let html = "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>Moi Registry</title><style>body{font:1.1rem/1.7 system-ui;max-width:52rem;margin:6vh auto;padding:1rem;color:#173338}a{color:#00685e}li{padding:1rem 0;border-bottom:1px solid #ccc}ul{padding:0;list-style:none}input{font:inherit;padding:.4rem}</style><h1>Moi Registry</h1><p><code>mpkg add &lt;name&gt;</code></p><label>Find a package <input type=\"search\" id=\"q\"></label><ul>"
         let end = "</ul><script>document.querySelector('#q').oninput=function(){for(const item of document.querySelectorAll('li'))item.hidden=!item.querySelector('strong').textContent.includes(this.value)}</script></html>\n"
-        return Runtime.writeText("index.yaml",yaml) && Runtime.writeText("index.html",html + this.links + end) && Runtime.writeText("inventory",this.plan)
+        return Runtime.writeText("index.html",html + this.links + end) && Runtime.writeText("inventory",this.plan)
     }
 }
 
@@ -129,9 +122,8 @@ func review(name: string, version: string, commit: string, inspectProject: bool)
         i = i + 1
     }
     if repository == "" { return 1 }
-    let expected = "formatVersion: 1\npackage: " + name + "\nversion: " + version +
-        "\nownerId: \"" + account + "\"\nrepository: " + repository + "\ncommit: \"" + commit + "\"\n"
-    if !catalog.sameString(project.read("request.yaml"),expected) { return 1 }
+    let expected = "v1 " + name + " " + version + " " + account + " " + repository + " " + commit + "\n"
+    if !catalog.sameString(project.read("request.txt"),expected) { return 1 }
     if inspectProject {
         if !project.load() || project.manifest != "mpkg.yaml" || project.root != name ||
             project.version != version || project.source != "." || project.libraries != "" { return 1 }

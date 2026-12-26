@@ -17,7 +17,7 @@ for file in "$store"/.moil-*.moipkg; do
 done
 [[ $(stat -c %s index) -le 2097152 ]]
 moil "$image" run export
-cp index index.yaml index.html public/v1/
+cp index index.html public/v1/
 while read -r root version symbol file; do
     dir="$root/$version"
     mkdir -p "src/$dir" "public/v1/packages/$dir"
@@ -32,7 +32,6 @@ for manifest in src/*/*/mpkg.yaml; do
     root=${parent##*/}
     dest="$work/public/v1/packages/$root/$version"
     archive="$root-$version.tar.gz"
-    cp "$manifest" "$dest/"
     tar -C "$path" --sort=name --format=gnu --owner=0 --group=0 --numeric-owner \
         --mtime=@0 --mode='u=rwX,go=rX' -cf - . | gzip -n >"$dest/$archive"
     (cd "$dest" && sha256sum "$archive" >checksum.sha256)

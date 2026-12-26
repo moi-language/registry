@@ -17,11 +17,10 @@ CGI and the existing native mpkg protocol are unchanged.
 3. Verify the user's stable numeric GitHub account ID and control of the
    public source repository. Approve each exact package name separately by
    reviewing an entry in `worker/owners.yaml`. Use a single line such as
-   `demo.math: "1234567 example/math"`. The example is fictional. No
-   grants ship by default. Rebuild and deploy after grant changes.
+   `demo.math: "1234567 example/math"`. The example is fictional. See the committed file for current grants. Rebuild and deploy after grant changes.
 4. Configure traffic limits for the publication route and limit logging.
    The R2 bucket must accept writes only from the trusted Worker and
-   production publisher. The receipt prefix is public and contains only
+   production publisher. The plain text receipt prefix is public and contains only
    package name, version, numeric account ID, repository and commit.
    Do not submit confidential information or private repositories.
 

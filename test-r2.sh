@@ -11,8 +11,8 @@ export MOIL_BKTREGISTRY_ACCESS_KEY_ID=fixture MOIL_BKTREGISTRY_SECRET_ACCESS_KEY
 mkdir -p objects site/v1/packages/demo/1.0.0
 echo >objects/index
 echo 'demo 1.0.0 Main digest' >site/v1/index
-echo package >site/v1/packages/demo/1.0.0/mpkg.yaml
-echo yaml >site/v1/index.yaml
+echo package >site/v1/packages/demo/1.0.0/checksum.sha256
+
 echo html >site/v1/index.html
 cat >curl <<'MOCK'
 #!/usr/bin/env bash
@@ -37,7 +37,7 @@ case "$key" in
     index)
         [[ $condition == 'If-Match: "abcdef"' ]]
         if [[ ${STALE:-} == true ]]; then echo 412; exit; fi ;;
-    index.yaml|index.html) ;;
+    index.html) ;;
     *)
         [[ $condition == 'If-None-Match: *' ]]
         if [[ -e $STORE/$key ]]; then echo 412; exit; fi ;;
@@ -50,10 +50,14 @@ chmod +x curl
 bash "$dir/r2.sh" site
 bash "$dir/r2.sh" site
 diff -r site/v1 objects
+echo hidden > site/v1/index.yaml
+echo hidden > site/v1/packages/demo/1.0.0/mpkg.yaml
+bash "$dir/r2.sh" site
+[[ ! -e objects/index.yaml && ! -e objects/packages/demo/1.0.0/mpkg.yaml ]]
 if STALE=true bash "$dir/r2.sh" site; then exit 1; fi
-echo changed >site/v1/packages/demo/1.0.0/mpkg.yaml
+echo changed >site/v1/packages/demo/1.0.0/checksum.sha256
 if bash "$dir/r2.sh" site; then exit 1; fi
-grep -Fxq package objects/packages/demo/1.0.0/mpkg.yaml
+grep -Fxq package objects/packages/demo/1.0.0/checksum.sha256
 echo >site/v1/index
 if bash "$dir/r2.sh" site; then exit 1; fi
 grep -Fq 'demo 1.0.0' objects/index

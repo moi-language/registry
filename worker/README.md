@@ -19,7 +19,7 @@ npm ci --ignore-scripts
 npm start
 ```
 
-Visit http://127.0.0.1:8787/v1/ or http://127.0.0.1:8787/v1/search?q=math.
+Visit http://127.0.0.1:8787/v1/search?q=math.
 This uses the compiled Worker, local R2 emulation and a demo catalog.
 The demo stays outside the deployment bundle. Stop with Ctrl+C.
 Use the matching Moi SDK from another shell to consume a package.
@@ -52,14 +52,12 @@ exported demo.math fixture. On Windows it also uses `MPKG_PS1` pointing
 to the matching SDK's mpkg.ps1. The registry workflow supplies the Linux
 fixture automatically. The build compiles `Policy.moi` into standalone
 WebAssembly. The current compiler accepts scalar parameters. The JS
-adapter handles HTTP, R2 streams and filtering the canonical YAML emitted
-by `Main.moi`. npm files configure the host tooling only.
-Package manifests and the public catalog remain YAML.
+adapter handles HTTP, R2 streams and filtering the SDK text index. npm files configure the host tooling only.
+Project manifests remain YAML inside archives. Standalone YAML paths return 404. The browser UI lives in [MoiDoks](https://github.com/moislang/moidoks).
 
 ## Deploy a verified bundle
 
-1. Populate R2 using the reviewed release workflow. Check that `v1/index`,
-   `v1/index.yaml`, `v1/index.html` and the referenced objects are available.
+1. Populate R2 using the reviewed release workflow. Check that `v1/index` and the referenced objects are available.
    The Worker binds to the bucket named in `cloudflare.config.ts`.
    Rebuild after changing the binding.
 2. For local deployment use `npx cf auth login`, then `npm run preview`.
@@ -81,8 +79,8 @@ Package manifests and the public catalog remain YAML.
   checksums and manifests are routed. A missing catalog returns 503.
   A missing package returns 404. Direct changes to catalog objects return 405.
 - Search supports `/v1/search?q=math` and `/cgi-bin/search?q=math`.
-  It matches case-sensitive identifier fragments in the formatVersion 1
-  catalog. Search rejects catalogs above 8 MiB. Downloads are streamed.
+  It matches case-sensitive identifier fragments and returns plain text name/version pairs.
+  Search rejects indexes above 2 MiB. Downloads are streamed.
 - Submission uses exact package ownership and public Git commits. Only
   reviewed releases enter the catalog. There is no self-service enrollment,
   direct upload to production or automatic rollback.
