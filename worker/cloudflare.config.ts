@@ -6,7 +6,12 @@ export default defineConfig({
     name: "moi-registry",
     compatibilityDate: "2026-12-25",
     entrypoint,
-    env: { REGISTRY: bindings.r2({ name: "moil-registry" }) },
+    compatibilityFlags: ["global_fetch_strictly_public"],
+    env: {
+      REGISTRY: bindings.r2({ name: "moil-registry" }),
+      SESSIONS: bindings.r2({ name: "moil-registry-sessions" }),
+      IDENTITY: bindings.d1({ name: "moil-registry-identity" }),
+    },
     observability: {
       enabled: true,
       redactQueryString: true,

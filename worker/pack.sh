@@ -10,6 +10,7 @@ mkdir -p "$work/worker/.cloudflare" "$work/worker/demo"
 cp -R .cloudflare/output "$work/worker/.cloudflare/"
 cp -R "$demo/v1" "$work/worker/demo/"
 cp README.md package.json package-lock.json local.mjs worker.test.mjs "$work/worker/"
-cp Policy.moi worker.mjs publication.mjs submit.mjs owners.yaml cloudflare.config.ts vite.config.ts "$work/worker/"
+cp -R migrations "$work/worker/"
+cp identity.mjs Policy.moi worker.mjs publication.mjs submit.mjs owners.yaml cloudflare.config.ts vite.config.ts "$work/worker/"
 cp ../PUBLISHING.md ../LICENSE ../NOTICE "$work/worker/"
 tar -C "$work" -czf "$archive" worker

@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { grants, submit } from "./publication.mjs";
+import { permitted } from "./identity.mjs";
+import { github, grants, submit } from "./publication.mjs";
 import { start } from "./local.mjs";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
@@ -103,10 +104,17 @@ test("GitHub owner check and conditional publication queue", async t => {
   const owners = grants('demo.math: "123 example/math"\n');
   assert.throws(() => grants('demo: "1 a/b"\ndemo: "2 a/c"'));
   assert.throws(() => grants('demo: "1 ../x"'));
-  const env = { REGISTRY: bucket, GITHUB_CLIENT_ID: "app", GITHUB_CLIENT_SECRET: "fixture" };
+  const db = await runtime.getD1Database("IDENTITY");
+  await migrate(db);
+  await db.batch([
+    db.prepare("INSERT INTO users(githubId) VALUES (123)"),
+    db.prepare("INSERT INTO packages(name,repository) VALUES ('demo.math','example/math')"),
+    db.prepare("INSERT INTO packageOwners(packageName,githubId) VALUES ('demo.math',123)"),
+  ]);
+  const env = { IDENTITY: db, REGISTRY: bucket, GITHUB_CLIENT_ID: "app", GITHUB_CLIENT_SECRET: "fixture" };
   const token = "gho_" + "x".repeat(36);
   const commit = "a".repeat(40);
-  const identity = { app: { client_id: "app" }, scopes: [], user: { id: 123 } };
+  const identity = { app: { client_id: "app" }, scopes: [], user: { id: 123, login: "tester" } };
   const send = async (url, options) => {
     if (url === "https://api.github.com/applications/app/token") {
       assert.equal(JSON.parse(options.body).access_token, token);
@@ -131,6 +139,13 @@ test("GitHub owner check and conditional publication queue", async t => {
   assert.equal((await post()).status, 403);
   assert.equal((await bucket.list()).objects.length, 0);
   identity.user.id = 123;
+  const revokeDuringLookup = async (url, options) => {
+    if (url.includes("/repos/")) await db.prepare("UPDATE packageOwners SET revokedAt=unixepoch() WHERE githubId=123").run();
+    return send(url, options);
+  };
+  assert.equal((await post(token, revokeDuringLookup)).status, 403);
+  assert.equal((await bucket.list()).objects.length, 0);
+  await db.prepare("UPDATE packageOwners SET revokedAt=NULL WHERE githubId=123").run();
   const results = await Promise.all([post(), post()]);
   assert.deepEqual(results.map(x => x.status).sort(), [202, 409]);
   const queued = await bucket.get("requests/demo.math/1.0.0/" + commit + ".txt");
@@ -140,4 +155,64 @@ test("GitHub owner check and conditional publication queue", async t => {
   assert.equal(await bucket.head("v1/index"), null);
   await bucket.put("v1/packages/demo.math/1.0.0/checksum.sha256", "published");
   assert.equal((await post()).status, 409);
+});
+
+async function migrate(db) {
+  for (const file of ["0001_identity.sql", "0002_initial_grant.sql"]) {
+    const sql = await readFile(new URL("./migrations/" + file, import.meta.url), "utf8");
+    await db.batch(sql.split(";").filter(s => s.trim()).map(s => db.prepare(s)));
+  }
+}
+
+test("D1 requires exact independent approval and cannot restore revoked access", async t => {
+  const { runtime } = await start();
+  t.after(() => runtime.dispose());
+  const db = await runtime.getD1Database("IDENTITY");
+  await migrate(db);
+  const reviewed = grants('mpkg: "156551050 moislang/mpkg"\n');
+  const allowed = (name = "mpkg", id = 156551050) => permitted(db, reviewed, name, id);
+  assert.equal(await allowed(), true);
+  assert.equal(await allowed("MPKG"), false);
+  assert.equal(await allowed("mpkg", 7), false);
+  assert.equal(await allowed("mpkg' OR 1=1 --"), false);
+  assert.equal(await permitted(db, new Map(), "mpkg", 156551050), false);
+  await db.prepare("UPDATE packages SET repository='example/other'").run();
+  assert.equal(await allowed(), false);
+  await db.prepare("UPDATE packages SET repository='moislang/mpkg'").run();
+  await db.prepare("UPDATE packageOwners SET revokedAt=unixepoch()").run();
+  await migrate(db);
+  assert.equal(await allowed(), false);
+  await assert.rejects(db.prepare("INSERT INTO packageOwners(packageName,githubId) VALUES ('mpkg',7)").run());
+  await assert.rejects(permitted(null, reviewed, "mpkg", 156551050));
+});
+
+test("private sessions survive D1 enrollment, renames and logout", async t => {
+  const { runtime, bucket } = await start();
+  t.after(() => runtime.dispose());
+  const db = await runtime.getD1Database("IDENTITY");
+  const sessions = await runtime.getR2Bucket("SESSIONS");
+  await migrate(db);
+  const env = { IDENTITY: db, SESSIONS: sessions, GITHUB_CLIENT_ID: "app", GITHUB_CLIENT_SECRET: "fixture" };
+  const grant = "gho_" + "x".repeat(36);
+  const user = { id: 123, login: "demo" };
+  const send = async () => Response.json({ app: { client_id: "app" }, scopes: [], user });
+  const call = (action, token) => github(new Request("https://example.org/", {
+    method: "POST", headers: { Authorization: "Bearer " + token },
+  }), env, action, send);
+  const response = await call("session", grant);
+  assert.equal(response.status, 200);
+  const token = await response.text();
+  assert.equal((await bucket.list()).objects.length, 0);
+  assert.equal((await sessions.list()).objects.length, 1);
+  await db.prepare("DELETE FROM users WHERE githubId=123").run();
+  assert.equal(await (await call("whoami", token)).text(), "demo");
+  user.login = "renamed";
+  assert.equal((await call("session", grant)).status, 200);
+  assert.equal(await (await call("whoami", token)).text(), "renamed");
+  assert.equal(await db.prepare("SELECT count(*) AS n FROM packageOwners WHERE githubId=123").first("n"), 0);
+  await db.prepare("UPDATE users SET disabled=1 WHERE githubId=123").run();
+  assert.equal((await call("whoami", token)).status, 403);
+  assert.equal((await call("session", grant)).status, 403);
+  assert.equal((await call("logout", token)).status, 200);
+  assert.equal((await call("whoami", token)).status, 401);
 });
