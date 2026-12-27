@@ -5,6 +5,45 @@ Worker authenticates the account and writes a review receipt. An accepted
 request does not modify a public release or the download index. The Linux
 CGI and the existing native mpkg protocol are unchanged.
 
+## Registry identity and ownership
+
+Only the Worker has the private D1 binding `IDENTITY`. Clients use the HTTPS
+registry. Anonymous reads do not require D1. The Worker checks a zero-scope
+grant against its GitHub application and uses the numeric GitHub ID as the
+account key. A login is display data and can change. Never store GitHub
+tokens, session secrets, email addresses or request headers in D1.
+
+The private `SESSIONS` R2 bucket must be distinct from `REGISTRY`, with
+public access disabled. A random 256-bit session expires after 24 hours.
+Only a SHA-256 lookup key and the validated identity, application and expiry
+are stored there. Existing sessions enroll their identity on first use.
+Logout deletes the private record even if the user is suspended. Do not
+delete suspended users, as an unexpired session can recreate a missing row.
+
+For the official deployment, create the named D1 database without read
+replication. Apply `worker/migrations/0001_identity.sql` and then
+`0002_initial_grant.sql` once using an authorized administrator account.
+The second file contains the reviewed official grant. Forks must substitute
+their own reviewed configuration and deployment names before provisioning.
+Compare active rows with `worker/owners.yaml` before rollout. Never grant
+database management credentials to package maintainers or untrusted CI.
+
+A submission requires matching package, repository and numeric owner in
+both D1 and the reviewed file. The Worker checks again after GitHub commit
+verification. There is no public ownership endpoint or automatic first
+claim. To suspend an account set `users.disabled = 1`. To revoke a grant,
+set `packageOwners.revokedAt = unixepoch()` for the exact package and ID.
+Remove the reviewed entry too and discard pending requests before offline
+review. D1 and R2 do not share a transaction. Offline review checks the
+reviewed file, so revocation alone does not recall already queued receipts.
+If D1 is unavailable, stop accepting submissions and keep public reads
+available. Never roll back to a version missing current revocations.
+
+This design follows the separation of [npm maintainers](https://docs.npmjs.com/cli/v11/commands/npm-owner/)
+and [staged review](https://docs.npmjs.com/trusted-publishers/). It does not
+implement npm's publishing 2FA or trusted OIDC publishers. Device sign-in
+does not establish that a second factor was used.
+
 ## Registry administrator
 
 1. Create a dedicated GitHub OAuth App with device flow enabled. Request
@@ -17,7 +56,7 @@ CGI and the existing native mpkg protocol are unchanged.
 3. Verify the user's stable numeric GitHub account ID and control of the
    public source repository. Approve each exact package name separately by
    reviewing an entry in `worker/owners.yaml`. Use a single line such as
-   `demo.math: "1234567 example/math"`. The example is fictional. See the committed file for current grants. Rebuild and deploy after grant changes.
+   `demo.math: "1234567 example/math"`. The example is fictional. Record the same reviewed grant in D1. Rebuild and deploy after grant changes.
 4. Configure traffic limits for the publication route and limit logging.
    The R2 bucket must accept writes only from the trusted Worker and
    production publisher. The plain text receipt prefix is public and contains only

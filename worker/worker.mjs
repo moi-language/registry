@@ -1,5 +1,5 @@
 import ownerConfig from "./owners.yaml?raw";
-import { grants, submit } from "./publication.mjs";
+import { github, grants, submit } from "./publication.mjs";
 import policyModule from "./policy.wasm";
 
 // No per-request state in the module. Policy.moi is a pure scalar Wasm module.
@@ -65,6 +65,27 @@ export default {
   async fetch(request, env) {
     const head = request.method === "HEAD";
     const { pathname, search: raw } = new URL(request.url);
+    if (pathname.startsWith("/v1/github/")) {
+      if (request.method !== "POST" || raw) return failure(400);
+      try {
+        const action = pathname.slice(11);
+        // Use the same Worker's provider hostname for device flow. Never relay
+        // caller headers, session credentials, custom origins or redirects.
+        if (new URL(request.url).hostname === "mpkg.aggitech.com" && ["device", "poll", "client"].includes(action)) {
+          const size = action === "device" ? 5 : action === "poll" ? 40 : 0;
+          if ((request.headers.get("Content-Length") || "0") !== String(size)) return failure(400);
+          const body = size ? await request.text() : "";
+          if ((action === "device" && body !== "start") ||
+              (action === "poll" && !/^[a-zA-Z0-9_-]{40}$/.test(body))) return failure(400);
+          return await fetch("https://moi-registry.tight-dawn-df50.workers.dev/v1/github/" + action, {
+            method: "POST", body, redirect: "error", signal: AbortSignal.timeout(20000),
+          });
+        }
+        return await github(request, env, action);
+      } catch {
+        return failure(503);
+      }
+    }
     if (request.method === "POST" && pathname.startsWith("/v1/publish/")) {
       const parts = pathname.split("/");
       const [, , , name, version, commit] = parts;
