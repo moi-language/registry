@@ -1,0 +1,40 @@
+package mills.web
+import moilang.library.core.Error
+import moilang.library.net.http.HttpHeaders
+
+// Diagnostics remain local. Only fixed public descriptions go to the client.
+public class HttpError : Error {
+    private var status: int32
+    private var diagnostic: string
+    public constructor(value: int32, detail: string) {
+        status = value
+        diagnostic = detail
+        if value < 400 || value > 599 { status = 500 }
+    }
+    public method code(): int32 { return status }
+    public method message(): string { return diagnostic }
+    public method title(): string {
+        if status == 400 { return "Bad Request" }
+        if status == 401 { return "Unauthorized" }
+        if status == 403 { return "Forbidden" }
+        if status == 404 { return "Not Found" }
+        if status == 405 { return "Method Not Allowed" }
+        if status == 409 { return "Conflict" }
+        if status == 422 { return "Unprocessable Content" }
+        if status == 429 { return "Too Many Requests" }
+        if status == 503 { return "Service Unavailable" }
+        if status >= 500 { return "Internal Server Error" }
+        return "Request Failed"
+    }
+    public method problem(): string {
+        let digits: int32[] = [48 + status / 100,48 + (status / 10) % 10,48 + status % 10]
+        return "{\"title\":\"" + title() + "\",\"status\":" + bytesText(digits) + "}"
+    }
+    public method headers(): HttpHeaders {
+        let fields = HttpHeaders()
+        fields.add("Content-Type","application/problem+json")
+        fields.add("Cache-Control","no-store")
+        if status == 401 { fields.add("WWW-Authenticate","Bearer") }
+        return fields
+    }
+}

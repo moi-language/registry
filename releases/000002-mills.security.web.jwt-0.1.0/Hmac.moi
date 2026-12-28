@@ -1,0 +1,36 @@
+package mills.security.web.jwt
+import mills.security.web.jwt.Sha256
+
+public class Hmac {
+    private var inner: int32[] = []
+    private var outer: int32[] = []
+    private var sha: Sha256 = Sha256()
+
+    public constructor(secret: int32[]) {
+        var valid = true
+        for byte in secret { if byte < 0 || byte > 255 { valid = false } }
+        if valid && secret.len() >= 32 && secret.len() <= 4096 {
+            var key = secret
+            if key.len() > 64 { key = this.sha.digest(key) }
+            var i = 0
+            while i < 64 {
+                var b = 0
+                if i < key.len() { b = key[i] }
+                inner.push(b ^ 54)
+                outer.push(b ^ 92)
+                i = i + 1
+            }
+        }
+    }
+    public method ready(): bool { return inner.len() == 64 }
+    public method sign(message: string): int32[] {
+        var a: int32[] = []
+        if !ready() { return a }
+        for c in inner { a.push(c) }
+        for c in textBytes(message) { a.push(c) }
+        var b: int32[] = []
+        for c in outer { b.push(c) }
+        for c in this.sha.digest(a) { b.push(c) }
+        return this.sha.digest(b)
+    }
+}

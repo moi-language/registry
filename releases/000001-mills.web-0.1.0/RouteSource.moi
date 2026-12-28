@@ -1,0 +1,63 @@
+package mills.web
+import mills.web.PathPattern
+import moilang.library.meta.MetaNames
+
+// Build-time only. The generated factories own the path and the handler type.
+public class RouteSource {
+    private var declarations: string = ""
+    private var factories: string = ""
+    private var names: string[] = []
+    private var shapes: string[] = []
+    public var error: string = ""
+
+    private method fail(reason: string): bool {
+        error = reason
+        return false
+    }
+    public method add(name: string, verb: string, path: string): bool {
+        if error != "" { return false }
+        if !MetaNames.isIdentifier(name) { return fail("Invalid route name") }
+        if verb != "GET" && verb != "POST" && verb != "PUT" && verb != "PATCH" && verb != "DELETE" && verb != "HEAD" && verb != "OPTIONS" {
+            return fail("Unsupported method for " + name)
+        }
+        // Only emit literal paths that cannot terminate or interpolate Moi source.
+        for c in textBytes(path) {
+            if c <= 32 || c == 127 || c == 34 || c == 92 || c == 36 || c == 63 || c == 35 { return fail("Invalid path for " + name) }
+        }
+        let pattern = PathPattern(verb,path)
+        if pattern.shape == "" { return fail("Invalid path variables for " + name) }
+        let key = verb + " " + pattern.shape
+        for existing in shapes { if existing == key { return fail("Duplicate route " + name) } }
+        for existing in names { if existing == name { return fail("Duplicate name " + name) } }
+        shapes.push(key)
+        names.push(name)
+        var fields = ""
+        var init = ""
+        var i = 0
+        while i < pattern.size() {
+            let kind = pattern.typeName(i)
+            if kind != "" {
+                let field = pattern.segment(i)
+                var getter = "pathString"
+                if kind == "int8" { getter = "pathInt8" }
+                fields = fields + "    public var " + field + ": " + kind + "\n"
+                init = init + "        this." + field + " = input." + getter + "(\"" + field + "\").take()\n"
+            }
+            i = i + 1
+        }
+        let vars = name + "Variables"
+        let req = name + "Request"
+        declarations = declarations + "public class " + vars + " {\n" + fields +
+            "    public constructor(input: HttpRequest) {\n" + init + "    }\n}\n\n" +
+            "public class " + req + " {\n    public var raw: HttpRequest\n    public var pathVariables: " + vars +
+            "\n    public constructor(input: HttpRequest) {\n        raw = input\n        pathVariables = " + vars + "(input)\n    }\n}\n\n"
+        factories = factories + "    public static method " + name + "(handler: func(" + req + ") -> HttpResponse): HttpRoute {\n" +
+            "        return HttpRoute." + verb + "(\"" + path + "\", (input: HttpRequest) -> handler(" + req + "(input)))\n    }\n"
+        return true
+    }
+    public method emit(pkg: string): string {
+        if error != "" || factories == "" || !MetaNames.isIdentifier(pkg) { return "" }
+        return "package " + pkg + "\nimport mills.web.HttpRequest\nimport mills.web.HttpResponse\nimport mills.web.HttpRoute\n\n" +
+            declarations + "public class Routes {\n" + factories + "}\n"
+    }
+}

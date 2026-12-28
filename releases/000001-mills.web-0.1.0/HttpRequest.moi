@@ -1,0 +1,49 @@
+package mills.web
+import moilang.library.net.http.HttpHeaders
+import moilang.library.core.Option
+
+// The adapter provides an already parsed, normalized origin path and raw query.
+public class HttpRequest {
+    public var verb: string
+    public var path: string
+    public var query: string
+    public var headers: HttpHeaders
+    public var body: string
+    public constructor(action: string, route: string, search: string, fields: HttpHeaders, content: string) {
+        verb = action
+        path = route
+        query = search
+        headers = fields
+        body = content
+    }
+    private var variables: PathVariable[] = []
+    public method clearPathVariables(): void {
+        if variables.len() > 0 { variables = [] }
+    }
+    public method bindInt8(name: string, value: int8): void {
+        variables.push(PathVariable.Number(name,value))
+    }
+    public method bindString(name: string, value: string): void {
+        variables.push(PathVariable.Text(name,value))
+    }
+    public method pathInt8(name: string): Option<int8> {
+        for item in variables {
+            match item {
+                PathVariable.Number(key,value) -> { if key == name { return Option.of<int8>(value) } },
+                PathVariable.Text(key,value) -> {}
+            }
+        }
+        return Option<int8>()
+    }
+    public method pathString(name: string): Option<string> {
+        for item in variables {
+            match item {
+                PathVariable.Text(key,value) -> { if key == name { return Option.of<string>(value) } },
+                PathVariable.Number(key,value) -> {}
+            }
+        }
+        return Option<string>()
+    }
+}
+
+private enum PathVariable { Number(string,int8), Text(string,string) }

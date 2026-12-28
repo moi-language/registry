@@ -1,0 +1,85 @@
+package mills.security.web.jwt
+import mills.security.web.jwt.Hmac
+import mills.security.web.jwt.Base64Url
+import moilang.library.core.Option
+import moilang.library.serialization.json.JsonDocument
+import moilang.library.serialization.json.JsonValue
+
+// One HS256 key per issuer and audience. Never select a key or algorithm from input.
+public class Jwt {
+    private var mac: Hmac
+    private var codec: Base64Url = Base64Url()
+    private var issuer: string
+    private var audience: string
+    private var prefix: string = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9."
+    private var prefixBytes: int32[]
+
+    public constructor(key: int32[], expectedIssuer: string, expectedAudience: string) {
+        mac = Hmac(key)
+        prefixBytes = textBytes(prefix)
+        issuer = expectedIssuer
+        audience = expectedAudience
+    }
+    private method date(value: JsonValue): int64 {
+        if value.kind() != "number" { return -1 }
+        let bytes = textBytes(value.raw())
+        if bytes.len() == 0 || bytes.len() > 12 { return -1 }
+        var n: int64 = 0
+        for c in bytes {
+            if c < 48 || c > 57 { return -1 }
+            n = n * 10 + (c - 48)
+        }
+        return n
+    }
+    private method claims(raw: string, now: int64): Option<JsonValue> {
+        let none = Option<JsonValue>()
+        if issuer == "" || audience == "" || now < 0 || !this.mac.ready() { return none }
+        let doc = JsonDocument(textBytes(raw))
+        if !doc.canBuild() { return none }
+        let obj = JsonValue(doc,0)
+        if obj.kind() != "object" || obj.field("iss").textOr("") != issuer || obj.field("aud").textOr("") != audience { return none }
+        if obj.field("sub").textOr("") == "" || date(obj.field("exp")) <= now { return none }
+        let start = obj.field("nbf")
+        if start.exists() && (date(start) < 0 || date(start) > now) { return none }
+        let issued = obj.field("iat")
+        if issued.exists() && (date(issued) < 0 || date(issued) > now) { return none }
+        return Option.of<JsonValue>(obj)
+    }
+    public method issue(payload: string, now: int64): string {
+        let bytes = textBytes(payload)
+        if bytes.len() > 6000 || claims(payload,now).isNone() { return "" }
+        let message = prefix + this.codec.encode(bytes)
+        let signature = this.mac.sign(message)
+        return message + "." + this.codec.encode(signature)
+    }
+    public method verify(token: string, now: int64): Option<JsonValue> {
+        let none = Option<JsonValue>()
+        let bytes = textBytes(token)
+        if bytes.len() > 8192 || bytes.len() < 82 || !this.mac.ready() { return none }
+        var i = 0
+        while i < prefixBytes.len() {
+            if bytes[i] != prefixBytes[i] { return none }
+            i = i + 1
+        }
+        let stop = bytes.len() - 44
+        if stop <= i || bytes[stop] != 46 { return none }
+        var payload: int32[] = []
+        while i < stop {
+            if bytes[i] == 46 { return none }
+            payload.push(bytes[i])
+            i = i + 1
+        }
+        let encoded = bytesText(payload)
+        let signature = this.mac.sign(prefix + encoded)
+        let expected = textBytes(this.codec.encode(signature))
+        if expected.len() != 43 { return none }
+        var diff = 0
+        i = 0
+        while i < 43 {
+            diff = diff | (expected[i] ^ bytes[stop + 1 + i])
+            i = i + 1
+        }
+        if diff != 0 { return none }
+        return claims(this.codec.decode(encoded),now)
+    }
+}

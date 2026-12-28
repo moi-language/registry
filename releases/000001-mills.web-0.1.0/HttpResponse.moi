@@ -1,0 +1,14 @@
+package mills.web
+import mills.web.Response
+import mills.web.HttpError
+
+// Handler outcomes. The transport receives a normalized Response.
+public enum HttpResponse {
+    Ok(string), Created(string), Accepted(string), NoContent,
+    MovedPermanently(string), Found(string), SeeOther(string),
+    TemporaryRedirect(string), PermanentRedirect(string),
+    BadRequest(string), Unauthorized(string), Forbidden(string), NotFound(string),
+    Conflict(string), UnprocessableContent(string), TooManyRequests(string),
+    InternalServerError(string), ServiceUnavailable(string),
+    Json(string), Problem(HttpError), Custom(Response)
+}

@@ -1,0 +1,66 @@
+package mills.web
+import moilang.library.net.http.HttpHeaders
+import moilang.library.collections.map.HashMap
+
+// Indices refer to the ordered fields. Repeated values form a forward list.
+public class Headers {
+    private var fields: HttpHeaders = HttpHeaders()
+    private var first: HashMap<string,int32>
+    private var last: int32[] = []
+    private var next: int32[] = []
+    private var used: int32 = 0
+
+    public constructor() { first = HashMap<string,int32>((s: string) -> Headers.hash(s)) }
+    private static method hash(key: string): int32 {
+        var n = 0
+        for c in textBytes(key) { n = (n * 31 + c) & 2147483647 }
+        return n
+    }
+    private method lower(key: string): string {
+        var b = textBytes(key)
+        var i = 0
+        while i < b.len() {
+            if b[i] >= 65 && b[i] <= 90 { b[i] = b[i] + 32 }
+            i = i + 1
+        }
+        return bytesText(b)
+    }
+    public method count(): int32 { return next.len() }
+    public method add(name: string, value: string): bool {
+        if next.len() >= 128 { return false }
+        let size = textBytes(name).len() + textBytes(value).len() + 4
+        if size + used > 32768 || !this.fields.add(name,value) { return false }
+        let key = lower(name)
+        let head = this.first.get(key,-1)
+        let index: int32 = next.len()
+        next.push(-1)
+        last.push(index)
+        if head < 0 { this.first.put(key,index) }
+        else { next[last[head]] = index last[head] = index }
+        used = used + size
+        return true
+    }
+    public method single(name: string, fallback: string): string {
+        let head = this.first.get(lower(name),-1)
+        if head < 0 || next[head] >= 0 { return fallback }
+        return this.fields.valueAt(head)
+    }
+    public method values(name: string): string[] {
+        var out: string[] = []
+        var i = this.first.get(lower(name),-1)
+        while i >= 0 {
+            out.push(this.fields.valueAt(i))
+            i = next[i]
+        }
+        return out
+    }
+    public method snapshot(): HttpHeaders {
+        let copy = HttpHeaders()
+        var i = 0
+        while i < next.len() {
+            copy.add(this.fields.nameAt(i),this.fields.valueAt(i))
+            i = i + 1
+        }
+        return copy
+    }
+}

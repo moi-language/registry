@@ -1,0 +1,27 @@
+package mills.security.web
+
+public class Principal {
+    public var subject: string
+    private var scopes: string
+    public constructor(name: string, grants: string) { subject = name scopes = grants }
+    public method allows(required: string): bool {
+        let key = textBytes(required)
+        if key.len() == 0 { return false }
+        for c in key { if c <= 32 || c >= 127 { return false } }
+        let data = textBytes(scopes)
+        var start = 0
+        var i = 0
+        while i <= data.len() {
+            if i == data.len() || data[i] == 32 {
+                if i - start == key.len() {
+                    var j = 0
+                    while j < key.len() && data[start + j] == key[j] { j = j + 1 }
+                    if j == key.len() { return true }
+                }
+                start = i + 1
+            }
+            i = i + 1
+        }
+        return false
+    }
+}

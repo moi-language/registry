@@ -1,0 +1,180 @@
+package mills.web
+import mills.web.HttpRoute
+import mills.web.PathPattern
+import moilang.library.text.Strings
+import mills.web.HttpResponse
+import moilang.library.logging.Logger
+import moilang.library.logging.LogLevel
+import mills.web.HttpError
+import moilang.library.core.Result
+import moilang.library.core.Success
+import moilang.library.core.Failure
+import mills.web.HttpRequest
+import mills.web.Response
+import moilang.library.collections.map.HashMap
+
+private class Route {
+    private var handle: func(HttpRequest) -> Response
+    public constructor(callback: func(HttpRequest) -> Response) { handle = callback }
+    public method call(req: HttpRequest): Response {
+        let callback = handle
+        return callback(req)
+    }
+}
+
+public class Router {
+    private var routes: Route[] = []
+    private var patterns: PathPattern[] = []
+    private var narrow: int8[] = []
+    private var dynamicIndex: HashMap<string,int32>
+    private var index: HashMap<string,int32>
+    private var allowed: HashMap<string,string>
+    private var frozen: bool = false
+    private var logs: Logger[] = []
+    public method withLogger(logger: Logger): Router {
+        if !frozen { logs = [logger] }
+        return this
+    }
+    public constructor() {
+        index = HashMap<string,int32>((key: string) -> Router.hash(key))
+        dynamicIndex = HashMap<string,int32>((key: string) -> Router.hash(key))
+        allowed = HashMap<string,string>((key: string) -> Router.hash(key))
+    }
+    private static method hash(key: string): int32 {
+        var n = 0
+        for c in textBytes(key) { n = (n * 31 + c) & 2147483647 }
+        return n
+    }
+    private method valid(verb: string, path: string): bool {
+        let bytes = textBytes(path)
+        if verb == "" || bytes.len() == 0 || bytes[0] != 47 { return false }
+        for c in textBytes(verb) { if c < 65 || c > 90 { return false } }
+        for c in bytes { if c <= 32 || c == 127 || c == 63 || c == 35 { return false } }
+        return true
+    }
+    public method on(batch: HttpRoute...): bool {
+        if frozen || batch.len() == 0 { return false }
+        // Check the entire batch before changing either dispatch index.
+        let seen = HashMap<string,int32>((key: string) -> Router.hash(key))
+        var keys: string[] = []
+        var pending: PathPattern[] = []
+        for route in batch {
+            if !valid(route.verb,route.path) { return false }
+            var key = route.verb + " " + route.path
+            if Strings.contains(route.path,"/:") {
+                let pattern = PathPattern(route.verb,route.path)
+                if pattern.shape == "" { return false }
+                key = "@" + route.verb + " " + pattern.shape
+                pattern.slot = routes.len() + keys.len()
+                pending.push(pattern)
+            }
+            if this.index.contains(key) || this.dynamicIndex.contains(key) || seen.contains(key) { return false }
+            seen.put(key,keys.len())
+            keys.push(key)
+        }
+        var i = 0
+        for route in batch {
+            if Strings.startsWith(keys[i],"@") {
+                this.dynamicIndex.put(keys[i],routes.len())
+                routes.push(Route(adapt(route)))
+            } else { insert(keys[i],route.verb,route.path,adapt(route)) }
+            i = i + 1
+        }
+        for pattern in pending {
+            if narrow.len() == 0 && pattern.numeric { narrow = PathPattern.numbers() }
+            pattern.next = this.dynamicIndex.get("#" + pattern.bucket,-1)
+            this.dynamicIndex.put("#" + pattern.bucket,patterns.len())
+            patterns.push(pattern)
+        }
+        return true
+    }
+    private method adapt(route: HttpRoute): func(HttpRequest) -> Response {
+        let invoke = route.handler
+        return (request: HttpRequest) -> Response.from(invoke(request))
+    }
+    public method register(verb: string, path: string, callback: func(HttpRequest) -> Response): bool {
+        if frozen || !valid(verb,path) { return false }
+        let key = verb + " " + path
+        if this.index.contains(key) { return false }
+        insert(key,verb,path,callback)
+        return true
+    }
+    private method insert(key: string, verb: string, path: string, callback: func(HttpRequest) -> Response): void {
+        this.index.put(key,routes.len())
+        routes.push(Route(callback))
+        var methods = this.allowed.get(path,"")
+        if methods != "" { methods = methods + ", " }
+        this.allowed.put(path,methods + verb)
+    }
+    public method handle(verb: string, path: string, action: func(HttpRequest) -> Result<Response,HttpError>): bool {
+        return register(verb,path,(req: HttpRequest) -> {
+            let result = action(req)
+            return match result {
+                Success(reply) -> reply,
+                Failure(error) -> Response.problem(error)
+            }
+        })
+    }
+    public method dispatch(req: HttpRequest): Response {
+        let response = routeRequest(req)
+        if logs.len() > 0 {
+            let code = response.status()
+            var level = LogLevel.info()
+            if code >= 500 { level = LogLevel.error() }
+            else if code >= 400 { level = LogLevel.warn() }
+            let digits: int32[] = [48 + code / 100,48 + (code / 10) % 10,48 + code % 10]
+            logs[0].log(level,"mills.web.response status=" + bytesText(digits))
+        }
+        return response
+    }
+    private method routeRequest(req: HttpRequest): Response {
+        frozen = true
+        req.clearPathVariables()
+        var slot = this.index.get(req.verb + " " + req.path,-1)
+        if slot < 0 {
+            // Registered keys contain exactly one space.
+            if !valid(req.verb,req.path) { return Response(400,"") }
+            var methods = this.allowed.get(req.path,"")
+            if patterns.len() > 0 {
+                let values = PathPattern.split(req.path)
+                var best = -1
+                // Search the literal first segment and the variable-root bucket.
+                let buckets = ["#/" + values[0],"#"]
+                for bucket in buckets {
+                    var id = this.dynamicIndex.get(bucket,-1)
+                    while id >= 0 {
+                        let candidate = patterns[id]
+                        if candidate.matches(values) {
+                            if candidate.verb == req.verb {
+                                if best < 0 || candidate.precedes(patterns[best]) { best = id }
+                            } else if best < 0 && !Strings.contains(", " + methods + ", ",", " + candidate.verb + ", ") {
+                                if methods != "" { methods = methods + ", " }
+                                methods = methods + candidate.verb
+                            }
+                        }
+                        id = candidate.next
+                    }
+                }
+                if best >= 0 {
+                    let selected = patterns[best]
+                    selected.bind(req,values,narrow)
+                    slot = selected.slot
+                }
+            }
+            if slot < 0 {
+                if methods == "" { return Response(404,"") }
+                let error = Response(405,"")
+                error.headers.add("Allow",methods)
+                return error
+            }
+        }
+        let route = routes[slot]
+        let reply = route.call(req)
+        if req.verb == "HEAD" {
+            let empty = Response(reply.status(),"")
+            empty.headers = reply.headers
+            return empty
+        }
+        return reply
+    }
+}

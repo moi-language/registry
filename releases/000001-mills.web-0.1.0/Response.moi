@@ -1,0 +1,70 @@
+package mills.web
+import mills.web.HttpResponse
+import mills.web.HttpError
+import moilang.library.net.http.HttpHeaders
+
+public class Response {
+    private var code: int32
+    private var content: string
+    public var headers: HttpHeaders = HttpHeaders()
+    public constructor(status: int32, body: string) {
+        code = status
+        content = body
+        if code < 200 || code > 599 { code = 500 content = "" }
+        if code == 204 || code == 205 || code == 304 { content = "" }
+    }
+    public method status(): int32 { return code }
+    public method body(): string { return content }
+    public static method problem(error: HttpError): Response {
+        let reply = Response(error.code(),error.problem())
+        reply.headers = error.headers()
+        return reply
+    }
+    public static method text(status: int32, body: string): Response {
+        let reply = Response(status,body)
+        reply.headers.add("Content-Type","text/plain; charset=utf-8")
+        return reply
+    }
+    public static method json(status: int32, encoded: string): Response {
+        let reply = Response(status,encoded)
+        reply.headers.add("Content-Type","application/json")
+        return reply
+    }
+    private static method redirect(status: int32, location: string): Response {
+        let response = Response(status,"")
+        if location == "" || !response.headers.add("Location",location) {
+            return Response.problem(HttpError(500,"invalid redirect location"))
+        }
+        return response
+    }
+    public static method from(result: HttpResponse): Response {
+        return match result {
+            HttpResponse.Ok(body) -> Response.text(200,body),
+            HttpResponse.Created(body) -> Response.text(201,body),
+            HttpResponse.Accepted(body) -> Response.text(202,body),
+            HttpResponse.NoContent -> Response(204,""),
+            HttpResponse.MovedPermanently(url) -> Response.redirect(301,url),
+            HttpResponse.Found(url) -> Response.redirect(302,url),
+            HttpResponse.SeeOther(url) -> Response.redirect(303,url),
+            HttpResponse.TemporaryRedirect(url) -> Response.redirect(307,url),
+            HttpResponse.PermanentRedirect(url) -> Response.redirect(308,url),
+            HttpResponse.BadRequest(body) -> Response.text(400,body),
+            HttpResponse.Unauthorized(body) -> Response.unauthorized(body),
+            HttpResponse.Forbidden(body) -> Response.text(403,body),
+            HttpResponse.NotFound(body) -> Response.text(404,body),
+            HttpResponse.Conflict(body) -> Response.text(409,body),
+            HttpResponse.UnprocessableContent(body) -> Response.text(422,body),
+            HttpResponse.TooManyRequests(body) -> Response.text(429,body),
+            HttpResponse.InternalServerError(body) -> Response.text(500,body),
+            HttpResponse.ServiceUnavailable(body) -> Response.text(503,body),
+            HttpResponse.Json(encoded) -> Response.json(200,encoded),
+            HttpResponse.Problem(error) -> Response.problem(error),
+            HttpResponse.Custom(reply) -> reply
+        }
+    }
+    private static method unauthorized(body: string): Response {
+        let reply = Response.text(401,body)
+        reply.headers.add("WWW-Authenticate","Bearer")
+        return reply
+    }
+}
