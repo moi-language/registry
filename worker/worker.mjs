@@ -20,7 +20,7 @@ function valid(text, step, complete) {
 
 function validName(name) {
   return valid(name, policy.nameStep, policy.completeName) &&
-    !/^(?:mois\.compiler|moilang\.library)(?:\.|$)/.test(name);
+    !/^(?:moi[s]?\.compiler|moilang\.library)(?:\.|$)/.test(name);
 }
 
 // Never expose arbitrary bucket keys, directory listings or the staging area.
@@ -101,7 +101,7 @@ export default {
     if (!head && request.method !== "GET") return failure(405);
     if (["/", "/v1", "/v1/", "/v1/index.html"].includes(pathname))
       return new Response(null, { status: 302, headers: {
-        Location: "https://moislang.github.io/moidoks/packages/", "Cache-Control": "no-cache",
+        Location: "https://moi-language.github.io/moidoks/packages/", "Cache-Control": "no-cache",
       }});
     try {
       if (pathname === "/v1/search" || pathname === "/cgi-bin/search") {

@@ -7,7 +7,7 @@ mkdir -p "$2"
 out=$(cd "$2" && pwd)
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
-cp "$src"/*.moi "$src/moislang.properties" "$work/"
+cp "$src"/*.moi "$src"/*.properties "$work/"
 cd "$work"
 moil build Main.moi -o "$out/mpkg.mlbc"
 cp "$here/Main.moi" Main.moi

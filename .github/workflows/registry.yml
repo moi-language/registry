@@ -40,20 +40,20 @@ jobs:
           echo "revision=$revision" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          repository: moislang/mpkg
+          repository: moi-language/mpkg
           ref: ${{ steps.client.outputs.revision }}
           path: build/mpkg-client
           persist-credentials: false
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          repository: moislang/moil
+          repository: moi-language/moil
           ref: ${{ steps.client.outputs.moil }}
           path: build/moil
           sparse-checkout: bootstrap/library
           persist-credentials: false
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          repository: moislang/packaging
+          repository: moi-language/packaging
           ref: ${{ steps.client.outputs.packaging }}
           path: build/packaging
           persist-credentials: false
