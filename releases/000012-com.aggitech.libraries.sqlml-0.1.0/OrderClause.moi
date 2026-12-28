@@ -1,0 +1,9 @@
+package com.aggitech.libraries.sqlml
+import com.aggitech.libraries.sqlml.Column
+
+public class OrderClause {
+    public var fields: Column[] = []
+    public var descending: bool[] = []
+    public method asc(field: Column): void { fields.push(field) descending.push(false) }
+    public method desc(field: Column): void { fields.push(field) descending.push(true) }
+}

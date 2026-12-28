@@ -1,0 +1,39 @@
+package mills.security.web.jwt
+import moilang.library.collections.array.Array
+import mills.security.web.jwt.Sha256
+
+public class Hmac {
+    private var inner: int32[] = []
+    private var outer: int32[] = []
+    private var sha: Sha256 = Sha256()
+
+    public constructor(secret: int32[]) {
+        var valid = true
+        for byte in secret { if byte < 0 || byte > 255 { valid = false } }
+        if valid && secret.len() >= 32 && secret.len() <= 4096 {
+            inner = Array.filled(64,0)
+            outer = Array.filled(64,0)
+            var key = secret
+            if key.len() > 64 { key = this.sha.digest(key) }
+            var i = 0
+            while i < 64 {
+                var b = 0
+                if i < key.len() { b = key[i] }
+                inner[i] = b ^ 54
+                outer[i] = b ^ 92
+                i = i + 1
+            }
+        }
+    }
+    public method ready(): bool { return inner.len() == 64 }
+    public method sign(message: string): int32[] {
+        let a = Array<int32>()
+        if !ready() { return a.takeElements() }
+        for c in inner { a.append(c) }
+        for c in textBytes(message) { a.append(c) }
+        let b = Array<int32>()
+        for c in outer { b.append(c) }
+        for c in this.sha.digest(a.takeElements()) { b.append(c) }
+        return this.sha.digest(b.takeElements())
+    }
+}

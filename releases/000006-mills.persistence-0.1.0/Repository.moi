@@ -1,0 +1,43 @@
+package mills.persistence
+import moilang.library.core.Option
+import moilang.library.core.Result
+import moilang.library.core.Success
+import moilang.library.core.Failure
+import moilang.library.database.DatabaseError
+import moilang.library.database.DatabaseSession
+import moilang.library.database.CommandResult
+import moilang.library.database.RowMapper
+import moilang.library.database.SqlValue
+
+// Immutable mapping. SQL comes from the application, values are always bound.
+public class Repository<T> {
+    private var mapper: RowMapper<T>
+    private var lookup: string
+    private var insertSql: string
+    private var deleteSql: string
+    private var bind: func(T) -> SqlValue[]
+
+    public constructor(mapping: RowMapper<T>, byKey: string, insert: string, remove: string, parameters: func(T) -> SqlValue[]) {
+        mapper = mapping
+        lookup = byKey
+        insertSql = insert
+        deleteSql = remove
+        bind = parameters
+    }
+
+    public method find(session: DatabaseSession, key: SqlValue): Result<Option<T>,DatabaseError> {
+        let rows = session.queryAs<T>(lookup,[key],mapper)!
+        if rows.len() > 1 { return Failure<DatabaseError>(DatabaseError("find",201,"key returned multiple records")) }
+        if rows.len() == 0 { return Success<Option<T>>(Option<T>()) }
+        return Success<Option<T>>(Option.of<T>(rows[0]))
+    }
+
+    public method add(session: DatabaseSession, entity: T): Result<CommandResult,DatabaseError> {
+        let encode = bind
+        return session.execute(insertSql,encode(entity))
+    }
+
+    public method remove(session: DatabaseSession, key: SqlValue): Result<CommandResult,DatabaseError> {
+        return session.execute(deleteSql,[key])
+    }
+}

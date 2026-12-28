@@ -1,0 +1,40 @@
+package mills.core
+import moilang.library.core.Option
+
+// Typed resolver. Share a cached provider for singleton, fork it per scope,
+// or use an uncached provider for transient values.
+public class Provider<T> {
+    private var factory: func() -> Option<T>
+    private var shared: bool
+    private var cache: T[] = []
+    private var resolving: bool = false
+    private var disposed: bool = false
+    public constructor(create: func() -> Option<T>, reuse: bool) {
+        factory = create
+        shared = reuse
+    }
+    public method isShared(): bool { return shared }
+    // The cached branch returns T directly without materializing a fresh Option.
+    public method resolveOr(fallback: T): T {
+        if cache.len() > 0 && !disposed { return cache[0] }
+        let value = this.resolve()
+        return value.valueOr(fallback)
+    }
+    public method resolve(): Option<T> {
+        if disposed || resolving { return Option<T>() }
+        if shared && cache.len() > 0 { return Option.of<T>(cache[0]) }
+        resolving = true
+        let create = factory
+        let value = create()
+        resolving = false
+        if shared && value.isSome() { cache = [value.take()] return Option.of<T>(cache[0]) }
+        return value
+    }
+    public method scoped(): Provider<T> { return Provider<T>(factory,true) }
+    public method close(release: func(T) -> void): bool {
+        if disposed || resolving { return false }
+        disposed = true
+        if cache.len() > 0 { let value = cache[0] cache = [] release(value) }
+        return true
+    }
+}

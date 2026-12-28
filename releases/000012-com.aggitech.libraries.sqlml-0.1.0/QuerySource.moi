@@ -1,0 +1,36 @@
+package com.aggitech.libraries.sqlml
+import com.aggitech.libraries.sqlml.SelectQuery
+import moilang.library.meta.MetaNames
+import moilang.library.meta.MetaRecord
+
+public class QuerySource {
+    private var body: string = ""
+    private var models: string = ""
+    private var methods: MetaRecord = MetaRecord()
+    private var dialect: string
+    public var error: string = ""
+    public constructor(engine: string) { dialect = engine }
+    public method add(name: string, query: SelectQuery): bool {
+        return append(name,query,false)
+    }
+    public method addTyped(name: string, query: SelectQuery): bool {
+        return append(name,query,true)
+    }
+    private method append(name: string, query: SelectQuery, typed: bool): bool {
+        if !this.methods.addField(name,"Query") { error = "Invalid or duplicate method " + name return false }
+        let code = query.render(dialect,name,typed)
+        if code == "" { error = query.error return false }
+        if typed {
+            let mapper = query.mapper(name)
+            if mapper == "" { error = query.error return false }
+            models = models + mapper
+        }
+        body = body + code
+        return true
+    }
+    public method emit(pkg: string): string {
+        if error != "" || body == "" || !MetaNames.isIdentifier(pkg) { return "" }
+        let header = "package " + pkg + "\nimport moilang.library.core.Result\nimport moilang.library.database.Database\nimport moilang.library.database.DatabaseError\nimport moilang.library.database.Row\nimport moilang.library.database.SqlValue\n"
+        return header + "import moilang.library.core.Success\nimport moilang.library.database.RowMapper\n\n" + models + "public class Queries {\n" + body + "}\n"
+    }
+}

@@ -1,0 +1,115 @@
+package com.aggitech.libraries.sqliteml
+import com.aggitech.libraries.sqliteml.Snapshot
+import moilang.library.core.Failure
+import moilang.library.core.Result
+import moilang.library.core.Success
+import moilang.library.database.CommandResult
+import moilang.library.database.DatabaseDriver
+import moilang.library.database.DatabaseError
+import moilang.library.database.DriverCapabilities
+import moilang.library.database.DriverConnection
+import moilang.library.database.DriverStatement
+import moilang.library.database.Row
+import moilang.library.database.SqlValue
+import moilang.library.database.Transaction
+import moilang.library.meta.MetaNames
+
+private class ReadOnly : Transaction {
+    public method begin(): Result<void, DatabaseError> { return Failure<DatabaseError>(DatabaseError("begin",1,"read-only snapshot")) }
+    public method commit(): Result<void, DatabaseError> { return Failure<DatabaseError>(DatabaseError("commit",1,"read-only snapshot")) }
+    public method rollback(): Result<void, DatabaseError> { return Failure<DatabaseError>(DatabaseError("rollback",1,"read-only snapshot")) }
+}
+
+private class Lookup : DriverStatement {
+    private var snapshot: Snapshot
+    private var columns: string[]
+    private var root: int64
+    private var closed: bool = false
+    public constructor(db: Snapshot, names: string[], page: int64) {
+        snapshot = db
+        columns = names
+        root = page
+    }
+    public method query(parameters: SqlValue[]): Result<Row[], DatabaseError> {
+        if closed || snapshot.closed || !snapshot.valid || parameters.len() != 1 {
+            return Failure<DatabaseError>(DatabaseError("query",2,"expected open snapshot and one rowid"))
+        }
+        let key = parameters[0].asInt64()!
+        let rows = this.snapshot.lookup(root,columns,key)
+        if !snapshot.valid { return Failure<DatabaseError>(DatabaseError("query",3,"invalid page or unsupported record layout")) }
+        return Success<Row[]>(rows)
+    }
+    public method execute(parameters: SqlValue[]): Result<CommandResult, DatabaseError> {
+        return Failure<DatabaseError>(DatabaseError("execute",1,"read-only snapshot"))
+    }
+    public method close(): Result<void, DatabaseError> { closed = true return Success<void>() }
+}
+
+private class SnapshotConnection : DriverConnection {
+    private var snapshot: Snapshot
+    private var columns: string[]
+    private var root: int64
+    private var expected: string
+    private var quoted: string
+    public constructor(db: Snapshot, names: string[], page: int64, statement: string, generated: string) {
+        snapshot = db
+        columns = names
+        root = page
+        expected = statement
+        quoted = generated
+    }
+    private method accepts(sql: string): bool {
+        if sql == expected || sql == quoted { return true }
+        // Equality on the unique rowid yields at most one row. Ordering by
+        // a declared column is therefore a no-op, without sorting or scanning.
+        for name in columns {
+            let prefix = quoted + " ORDER BY \"" + name + "\""
+            if sql == prefix + " ASC" || sql == prefix + " DESC" { return true }
+        }
+        return false
+    }
+    public method prepare(sql: string): Result<DriverStatement, DatabaseError> {
+        if snapshot.closed || !accepts(sql) { return Failure<DatabaseError>(DatabaseError("prepare",4,"expected generated rowid lookup on open snapshot")) }
+        let lookup: DriverStatement = Lookup(snapshot,columns,root)
+        return Success<DriverStatement>(lookup)
+    }
+    public method transaction(): Transaction { return ReadOnly() }
+    public method executeDdl(sql: string): Result<CommandResult, DatabaseError> {
+        return Failure<DatabaseError>(DatabaseError("ddl",1,"read-only snapshot"))
+    }
+    public method ping(): Result<void, DatabaseError> {
+        if snapshot.closed || !snapshot.valid { return Failure<DatabaseError>(DatabaseError("ping",5,"unavailable snapshot")) }
+        return Success<void>()
+    }
+    public method close(): Result<void, DatabaseError> { this.snapshot.close() return Success<void>() }
+}
+
+public class SqliteDriver : DatabaseDriver {
+    private var table: string
+    private var columns: string[] = []
+    public constructor(name: string, layout: string[]) {
+        table = name
+        for field in layout { columns.push(field) }
+    }
+    public method name(): string { return "sqlite" }
+    public method capabilities(): DriverCapabilities { return DriverCapabilities(false,false,false,false,false,false) }
+    public method connect(connectionString: string): Result<DriverConnection, DatabaseError> {
+        if columns.len() == 0 || !MetaNames.isIdentifier(table) { return Failure<DatabaseError>(DatabaseError("connect",6,"invalid layout")) }
+        var list = ""
+        var quoted = ""
+        for field in columns {
+            if !MetaNames.isIdentifier(field) { return Failure<DatabaseError>(DatabaseError("connect",6,"invalid column")) }
+            if list != "" { list = list + ", " quoted = quoted + ", " }
+            list = list + field
+            quoted = quoted + "\"" + field + "\""
+        }
+        let db = Snapshot()
+        if !db.open(connectionString) { return Failure<DatabaseError>(DatabaseError("connect",7,"expected standalone SQLite 3 UTF-8 snapshot")) }
+        let root = db.rootPage(table)
+        if root < 2 { return Failure<DatabaseError>(DatabaseError("connect",8,"missing table or unsupported schema")) }
+        let sql = "SELECT " + list + " FROM " + table + " WHERE " + columns[0] + " = ?"
+        let generated = "SELECT " + quoted + " FROM \"" + table + "\" WHERE \"" + columns[0] + "\" = ?"
+        let handle: DriverConnection = SnapshotConnection(db,columns,root,sql,generated)
+        return Success<DriverConnection>(handle)
+    }
+}

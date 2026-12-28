@@ -1,0 +1,11 @@
+package mills.web
+import moilang.library.meta.template.ParameterPack
+import mills.web.HttpResponse
+import mills.web.HttpRequest
+
+public class Mapping {
+    @CompilationTime(source = "path", pattern = "/:{name:identifier}:{type:typeName}?", defaultType = "string", target = "handler")
+    public static method bind(path: string, handler: func(HttpRequest, ParameterPack) -> HttpResponse): func(HttpRequest, ParameterPack) -> HttpResponse {
+        return handler
+    }
+}

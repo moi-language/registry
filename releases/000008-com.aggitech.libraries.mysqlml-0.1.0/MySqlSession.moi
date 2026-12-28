@@ -1,0 +1,200 @@
+package com.aggitech.libraries.mysqlml
+import com.aggitech.libraries.mysqlml.MySqlChannel
+import com.aggitech.libraries.mysqlml.MySqlPacket
+import com.aggitech.libraries.mysqlml.MySqlReply
+import moilang.library.core.Failure
+import moilang.library.core.Option
+import moilang.library.core.Result
+import moilang.library.core.Success
+import moilang.library.database.CommandResult
+import moilang.library.database.DatabaseError
+import moilang.library.database.Row
+import moilang.library.database.SqlValue
+
+// Protocol 4.1 with EOF packets, one result set and no compression.
+public class MySqlSession {
+    private var stream: MySqlChannel
+    private var buffer: int32[] = []
+    private var offset: int32 = 0
+    private var sequence: int32 = 0
+    private var budget: int32 = 0
+    public var closed: bool = false
+    public constructor(channel: MySqlChannel) { stream = channel }
+    public method close(): Result<void, DatabaseError> {
+        if !closed {
+            closed = true
+            let channel = stream
+            if !channel.close() { return Failure<DatabaseError>(DatabaseError("close",1,"socket close failed")) }
+        }
+        return Success<void>()
+    }
+    private method octet(): int32 {
+        if offset >= buffer.len() {
+            let channel = stream
+            buffer = channel.receive()
+            offset = 0
+        }
+        if buffer.len() == 0 { return -1 }
+        let b = buffer[offset]
+        offset = offset + 1
+        return b
+    }
+    private method receive(): MySqlPacket {
+        let p = MySqlPacket()
+        let a = octet()
+        let b = octet()
+        let c = octet()
+        let n = a + 256 * b + 65536 * c
+        if a < 0 || b < 0 || c < 0 || n < 1 || n > budget || n == 16777215 || octet() != sequence {
+            p.valid = false
+            return p
+        }
+        sequence = (sequence + 1) % 256
+        budget = budget - n
+        while p.data.len() < n {
+            let value = octet()
+            if value < 0 { p.valid = false return p }
+            p.data.push(value)
+        }
+        if p.data[0] == 255 { p.valid = false }
+        return p
+    }
+    private method send(p: MySqlPacket, seq: int32): bool {
+        if !p.valid || closed || p.data.len() > 1048576 { return false }
+        let frame = MySqlPacket()
+        frame.put(p.data.len(),3)
+        frame.data.push(seq)
+        frame.append(p.data)
+        sequence = seq + 1
+        let channel = stream
+        return channel.send(frame.data)
+    }
+    public method login(user: string, database: string): bool {
+        budget = 65536
+        let hello = receive()
+        if !hello.valid || hello.read(1) != 10 { return false }
+        let p = MySqlPacket()
+        p.put(41481,4)
+        p.put(1048576,4)
+        p.data.push(45)
+        p.put(0,23)
+        p.append(textBytes(user))
+        p.put(0,2)
+        p.append(textBytes(database))
+        p.data.push(0)
+        if !send(p,1) { return false }
+        let ok = receive()
+        return ok.valid && ok.data.len() >= 7 && ok.data[0] == 0
+    }
+    private method eof(): bool {
+        let end = receive()
+        return end.valid && end.data.len() == 5 && end.data[0] == 254 && (end.data[3] & 8) == 0
+    }
+    private method skipColumns(n: int64): bool {
+        var i = 0
+        while i < n {
+            let field = receive()
+            if !field.valid { return false }
+            i = i + 1
+        }
+        return n == 0 || eof()
+    }
+    private method result(reply: MySqlReply): bool {
+        let head = receive()
+        if !head.valid { return false }
+        if head.data[0] == 0 {
+            head.pos = 1
+            let count = head.encodedLength()
+            let id = head.encodedLength()
+            let flags = head.read(2)
+            if !head.valid || count < 0 || (flags & 8) != 0 { return false }
+            reply.command = CommandResult(Option.of<int64>(count),Option<SqlValue>())
+            return true
+        }
+        let count = head.encodedLength()
+        if !head.valid || count < 1 || count > 1600 { return false }
+        var names: string[] = []
+        var types: int64[] = []
+        while names.len() < count {
+            let col = receive()
+            if !col.valid { return false }
+            var j = 0
+            while j < 4 { col.field() j = j + 1 }
+            names.push(col.field())
+            col.field()
+            if col.read(1) != 12 { return false }
+            col.read(6)
+            types.push(col.read(1))
+            let flags = col.read(2)
+            if !col.valid || (flags & 32) != 0 { return false }
+        }
+        if !eof() { return false }
+        while budget > 0 {
+            let packet = receive()
+            if !packet.valid { return false }
+            if packet.data[0] == 254 { return packet.data.len() == 5 && (packet.data[3] & 8) == 0 }
+            let start = 1 + (count + 9) / 8
+            if packet.data[0] != 0 || packet.data.len() < start { return false }
+            packet.pos = 1
+            while packet.pos < start { packet.pos = packet.pos + 1 }
+            let row = Row()
+            var i = 0
+            while i < count {
+                let kind = types[i]
+                if (packet.data[1 + (i + 2) / 8] & (1 << ((i + 2) % 8))) != 0 {
+                    row.add(names[i],SqlValue.nullValue())
+                } else if kind == 8 { row.add(names[i],SqlValue.int64(packet.read(8))) }
+                else if kind == 3 || kind == 9 {
+                    var number = packet.read(4)
+                    if number >= 2147483648 { number = number - 4294967296 }
+                    row.add(names[i],SqlValue.int64(number))
+                } else if kind == 253 || kind == 254 || kind == 15 || kind == 246 {
+                    row.add(names[i],SqlValue.text(packet.field()))
+                } else { return false }
+                i = i + 1
+            }
+            if !packet.valid || packet.pos != packet.data.len() { return false }
+            reply.rows.push(row)
+        }
+        return false
+    }
+    private method prepared(sql: string, params: SqlValue[], reply: MySqlReply): bool {
+        let prepare = MySqlPacket()
+        prepare.data.push(22)
+        prepare.append(textBytes(sql))
+        if !send(prepare,0) { return false }
+        let info = receive()
+        if !info.valid || info.data.len() < 12 || info.read(1) != 0 { return false }
+        let id = info.read(4)
+        let columns = info.read(2)
+        let inputs = info.read(2)
+        if inputs != params.len() || !skipColumns(inputs) || !skipColumns(columns) { return false }
+        let command = MySqlPacket()
+        command.execute(id,params)
+        if !send(command,0) || !result(reply) { return false }
+        let release = MySqlPacket()
+        release.data.push(25)
+        release.put(id,4)
+        return send(release,0)
+    }
+    public method run(sql: string, params: SqlValue[], query: bool): Result<MySqlReply, DatabaseError> {
+        budget = 16777216
+        let reply = MySqlReply()
+        if !prepared(sql,params,reply) {
+            close()
+            return Failure<DatabaseError>(DatabaseError("execute",2,"failed or unsupported MySQL exchange"))
+        }
+        return Success<MySqlReply>(reply)
+    }
+    public method control(sql: string): Result<void, DatabaseError> {
+        budget = 65536
+        let cmd = MySqlPacket()
+        cmd.data.push(3)
+        cmd.append(textBytes(sql))
+        if !send(cmd,0) || !result(MySqlReply()) {
+            close()
+            return Failure<DatabaseError>(DatabaseError("transaction",3,"failed transaction control"))
+        }
+        return Success<void>()
+    }
+}

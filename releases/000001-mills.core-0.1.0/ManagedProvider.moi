@@ -1,0 +1,20 @@
+package mills.core
+import mills.core.Component
+import mills.core.Provider
+
+// The closures retain the same typed provider across both lifecycle callbacks.
+public class ManagedProvider : Component {
+    private var initialize: func() -> bool
+    private var shutdown: func() -> bool
+    private constructor(open: func() -> bool, close: func() -> bool) {
+        initialize = open
+        shutdown = close
+    }
+    public static method of<T>(provider: Provider<T>, release: func(T) -> void): ManagedProvider {
+        let start = () -> { return provider.isShared() && provider.resolve().isSome() }
+        let stop = () -> { return provider.close(release) }
+        return ManagedProvider(start,stop)
+    }
+    public method start(): bool { let run = initialize return run() }
+    public method stop(): bool { let run = shutdown return run() }
+}

@@ -1,0 +1,9 @@
+package com.aggitech.libraries.sqlml
+import com.aggitech.libraries.sqlml.Predicate
+
+public class WhereClause {
+    public var terms: Predicate[] = []
+    public var joins: string[] = []
+    public method and(term: Predicate): void { terms.push(term) joins.push("AND") }
+    public method or(term: Predicate): void { terms.push(term) joins.push("OR") }
+}

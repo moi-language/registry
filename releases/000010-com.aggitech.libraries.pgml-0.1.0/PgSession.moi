@@ -1,0 +1,112 @@
+package com.aggitech.libraries.pgml
+import com.aggitech.libraries.pgml.PgPacket
+import com.aggitech.libraries.pgml.PgReply
+import com.aggitech.libraries.pgml.PgChannel
+import moilang.library.core.Failure
+import moilang.library.core.Result
+import moilang.library.core.Success
+import moilang.library.database.DatabaseError
+import moilang.library.database.SqlValue
+
+public class PgSession {
+    private var stream: PgChannel
+    private var chunk: int32[] = []
+    private var cursor: int32 = 0
+    public var closed: bool = false
+    public var status: int32 = 0
+
+    public constructor(channel: PgChannel) { stream = channel }
+
+    public method close(): Result<void, DatabaseError> {
+        if closed { return Success<void>() }
+        closed = true
+        let channel = stream
+        if !channel.close() { return Failure<DatabaseError>(DatabaseError("close",101,"transport close failed")) }
+        return Success<void>()
+    }
+
+    private method fail(stage: string, code: int32, reason: string): Result<PgReply, DatabaseError> {
+        let error = DatabaseError(stage,code,reason)
+        let cleanup = close()
+        if !cleanup.isSuccess() { return Failure<DatabaseError>(error.withCleanup(101)) }
+        return Failure<DatabaseError>(error)
+    }
+
+    private method nextByte(): int32 {
+        if cursor == chunk.len() {
+            let channel = stream
+            chunk = channel.receive()
+            cursor = 0
+        }
+        if chunk.len() == 0 { return -1 }
+        let value = chunk[cursor]
+        cursor = cursor + 1
+        return value
+    }
+
+    private method exchange(packet: PgPacket, startup: bool, stage: string): Result<PgReply, DatabaseError> {
+        if closed { return Failure<DatabaseError>(DatabaseError(stage,102,"closed connection")) }
+        if !packet.valid { return Failure<DatabaseError>(DatabaseError("bind",103,"invalid or unsupported input")) }
+        let channel = stream
+        if !channel.send(packet.data) { return fail(stage,104,"transport write failed") }
+        let reply = PgReply()
+        var budget = 16777216
+        while budget >= 5 {
+            let kind = nextByte()
+            if kind < 0 { return fail(stage,105,"timeout or closed stream") }
+            var length = 0
+            var i = 0
+            while i < 4 {
+                let b = nextByte()
+                if b < 0 { return fail(stage,105,"truncated header") }
+                length = length * 256 + b
+                i = i + 1
+            }
+            if length < 4 || length >= budget { return fail(stage,106,"invalid or excessive frame") }
+            budget = budget - length - 1
+            var payload: int32[] = []
+            while payload.len() < length - 4 {
+                let b = nextByte()
+                if b < 0 { return fail(stage,105,"truncated payload") }
+                payload.push(b)
+            }
+            if !reply.accept(kind,payload,startup) {
+                if startup && kind == 82 { return fail(stage,107,"unsupported authentication challenge") }
+                return fail(stage,108,"unsupported or invalid PostgreSQL response")
+            }
+            if kind == 90 {
+                status = reply.status
+                if reply.rejected { return Failure<DatabaseError>(DatabaseError(stage,109,"PostgreSQL rejected request")) }
+                if startup && (!reply.authenticated || status != 73) { return fail(stage,110,"startup incomplete") }
+                if !startup && !reply.complete { return fail(stage,111,"command incomplete") }
+                return Success<PgReply>(reply)
+            }
+        }
+        return fail(stage,106,"response limit exceeded")
+    }
+
+    public method login(user: string, database: string): Result<void, DatabaseError> {
+        let packet = PgPacket()
+        packet.startup(user,database)
+        this.exchange(packet,true,"connect")!
+        return Success<void>()
+    }
+
+    public method run(sql: string, params: SqlValue[], stage: string): Result<PgReply, DatabaseError> {
+        let packet = PgPacket()
+        packet.request(sql,params)
+        return exchange(packet,false,stage)
+    }
+
+    public method control(sql: string, before: int32, after: int32): Result<void, DatabaseError> {
+        if status != before && !(sql == "ROLLBACK" && status == 69) {
+            return Failure<DatabaseError>(DatabaseError(sql,112,"invalid transaction state"))
+        }
+        var params: SqlValue[] = []
+        let reply = this.run(sql,params,sql)!
+        if status != after || reply.tag != sql {
+            return Failure<DatabaseError>(DatabaseError(sql,113,"unexpected transaction outcome"))
+        }
+        return Success<void>()
+    }
+}

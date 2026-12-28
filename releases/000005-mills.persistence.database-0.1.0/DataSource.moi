@@ -1,0 +1,53 @@
+package mills.persistence.database
+import moilang.library.core.Result
+import moilang.library.core.Success
+import moilang.library.core.Failure
+import moilang.library.database.Database
+import moilang.library.database.DatabaseDriver
+import moilang.library.database.DatabaseError
+import moilang.library.database.DatabaseSession
+import moilang.library.database.DriverCapabilities
+
+// One direct binding per application data source. Construction never opens a connection.
+public class DataSource {
+    private var driver: DatabaseDriver
+    private var source: string
+
+    public constructor(provider: DatabaseDriver, connectionString: string) {
+        driver = provider
+        source = connectionString
+    }
+
+    public method name(): string { return this.driver.name() }
+    public method capabilities(): DriverCapabilities { return this.driver.capabilities() }
+
+    // Transfer the native Moi Database to the caller, with no query proxy.
+    public method open(): Result<Database,DatabaseError> {
+        let provider = driver
+        let connection = provider.connect(source)!
+        return Success<Database>(Database(connection,provider.capabilities()))
+    }
+
+    private method finish<T>(result: Result<T,DatabaseError>, closed: Result<void,DatabaseError>): Result<T,DatabaseError> {
+        return match closed {
+            Success(done) -> result,
+            Failure(cleanup) -> match result {
+                Success(value) -> Failure<DatabaseError>(cleanup),
+                Failure(first) -> Failure<DatabaseError>(first.withCleanup(cleanup.code()))
+            }
+        }
+    }
+
+    // One connection for all work in the callback. Return detached values.
+    public method run<T>(work: func(Database) -> Result<T,DatabaseError>): Result<T,DatabaseError> {
+        let db = this.open()!
+        let result = work(db)
+        return this.finish<T>(result,db.close())
+    }
+
+    public method transaction<T>(work: func(DatabaseSession) -> Result<T,DatabaseError>): Result<T,DatabaseError> {
+        let db = this.open()!
+        let result = db.transaction<T>(work)
+        return this.finish<T>(result,db.close())
+    }
+}

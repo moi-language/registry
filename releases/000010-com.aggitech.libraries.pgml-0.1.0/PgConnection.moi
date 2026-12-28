@@ -1,0 +1,72 @@
+package com.aggitech.libraries.pgml
+import com.aggitech.libraries.pgml.PgSession
+import moilang.library.core.Failure
+import moilang.library.core.Result
+import moilang.library.core.Success
+import moilang.library.database.CommandResult
+import moilang.library.database.DatabaseError
+import moilang.library.database.DriverConnection
+import moilang.library.database.DriverStatement
+import moilang.library.database.Row
+import moilang.library.database.SqlValue
+import moilang.library.database.Transaction
+
+private class PgTransaction : Transaction {
+    private var session: PgSession
+    public constructor(handle: PgSession) { session = handle }
+    public method begin(): Result<void, DatabaseError> { return this.session.control("BEGIN",73,84) }
+    public method commit(): Result<void, DatabaseError> { return this.session.control("COMMIT",84,73) }
+    public method rollback(): Result<void, DatabaseError> { return this.session.control("ROLLBACK",84,73) }
+}
+
+private class PgStatement : DriverStatement {
+    private var session: PgSession
+    private var sql: string
+    private var closed: bool = false
+    public constructor(handle: PgSession, template: string) {
+        session = handle
+        sql = template
+    }
+
+    public method query(parameters: SqlValue[]): Result<Row[], DatabaseError> {
+        if closed { return Failure<DatabaseError>(DatabaseError("query",114,"statement closed")) }
+        let handle = session
+        let reply = handle.run(sql,parameters,"query")!
+        return Success<Row[]>(reply.rows)
+    }
+    public method execute(parameters: SqlValue[]): Result<CommandResult, DatabaseError> {
+        if closed { return Failure<DatabaseError>(DatabaseError("execute",114,"statement closed")) }
+        let handle = session
+        let reply = handle.run(sql,parameters,"execute")!
+        return Success<CommandResult>(reply.result())
+    }
+    public method close(): Result<void, DatabaseError> {
+        closed = true
+        sql = ""
+        return Success<void>()
+    }
+}
+
+public class PgConnection : DriverConnection {
+    private var session: PgSession
+    public constructor(handle: PgSession) { session = handle }
+    public method transaction(): Transaction { return PgTransaction(session) }
+    public method prepare(sql: string): Result<DriverStatement, DatabaseError> {
+        if session.closed || sql == "" { return Failure<DatabaseError>(DatabaseError("prepare",115,"closed connection or empty SQL")) }
+        let statement: DriverStatement = PgStatement(session,sql)
+        return Success<DriverStatement>(statement)
+    }
+    public method executeDdl(sql: string): Result<CommandResult, DatabaseError> {
+        let handle = session
+        var params: SqlValue[] = []
+        let reply = handle.run(sql,params,"ddl")!
+        return Success<CommandResult>(reply.result())
+    }
+    public method ping(): Result<void, DatabaseError> {
+        let handle = session
+        var params: SqlValue[] = []
+        handle.run("SELECT 1",params,"ping")!
+        return Success<void>()
+    }
+    public method close(): Result<void, DatabaseError> { return this.session.close() }
+}

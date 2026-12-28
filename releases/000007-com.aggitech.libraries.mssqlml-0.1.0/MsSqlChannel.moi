@@ -1,0 +1,8 @@
+package com.aggitech.libraries.mssqlml
+
+// A connected, ordered stream. Empty reads mean EOF or a transport error.
+interface MsSqlChannel {
+    method send(packet: int32[]): bool;
+    method receive(): int32[];
+    method close(): bool;
+}

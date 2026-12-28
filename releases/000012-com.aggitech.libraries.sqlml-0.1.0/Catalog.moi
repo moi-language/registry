@@ -1,0 +1,37 @@
+package com.aggitech.libraries.sqlml
+import com.aggitech.libraries.sqlml.Schema
+import moilang.library.core.Failure
+import moilang.library.core.Result
+import moilang.library.core.Success
+import moilang.library.database.Database
+import moilang.library.database.DatabaseError
+import moilang.library.database.SqlValue
+
+// Inspect the current schema with a dedicated build connection. Only metadata
+// is fetched. Preserve case, ordinal position and the server's schema boundary.
+public class Catalog {
+    public static method statement(dialect: string): string {
+        let columns = "SELECT table_name, column_name, data_type FROM information_schema.columns WHERE table_schema = "
+        let order = " ORDER BY table_name, ordinal_position"
+        if dialect == "postgresql" { return columns + "current_schema()" + order }
+        if dialect == "mysql" { return columns + "DATABASE()" + order }
+        if dialect == "sqlserver" {
+            return "SELECT TABLE_NAME, COLUMN_NAME, DATA_TYPE FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = SCHEMA_NAME() ORDER BY TABLE_NAME, ORDINAL_POSITION"
+        }
+        if dialect == "oracle" {
+            return "SELECT TABLE_NAME, COLUMN_NAME, CASE WHEN DATA_TYPE = 'NUMBER' AND DATA_SCALE = 0 AND DATA_PRECISION <= 18 THEN 'BIGINT' ELSE DATA_TYPE END FROM USER_TAB_COLUMNS ORDER BY TABLE_NAME, COLUMN_ID"
+        }
+        return ""
+    }
+    public static method inspect(db: Database, dialect: string, pkg: string): Result<string,DatabaseError> {
+        let sql = Catalog.statement(dialect)
+        if sql == "" { return Failure<DatabaseError>(DatabaseError("catalog",1,"unsupported metadata dialect")) }
+        var params: SqlValue[] = []
+        let rows = db.query(sql,params)!
+        let schema = Schema()
+        if !schema.catalog(rows) { return Failure<DatabaseError>(DatabaseError("catalog",2,schema.error)) }
+        let source = schema.emit(pkg)
+        if source == "" { return Failure<DatabaseError>(DatabaseError("catalog",3,"invalid destination package")) }
+        return Success<string>(source)
+    }
+}

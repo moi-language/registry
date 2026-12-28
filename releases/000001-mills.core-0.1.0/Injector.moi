@@ -1,0 +1,9 @@
+package mills.core
+import moilang.library.meta.template.ParameterPack
+
+public class Injector {
+    @CompilationTime(source = "dependencies", pattern = "<{name:identifier}:{type:type}>", delimiter = " ", target = "factory")
+    public static method inject<T>(dependencies: string, factory: func(ParameterPack) -> T): func(ParameterPack) -> T {
+        return factory
+    }
+}

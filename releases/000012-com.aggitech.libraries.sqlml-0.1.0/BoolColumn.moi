@@ -1,0 +1,14 @@
+package com.aggitech.libraries.sqlml
+import com.aggitech.libraries.sqlml.Column
+import com.aggitech.libraries.sqlml.Predicate
+
+public class BoolColumn : Column {
+    private var owner: string
+    private var label: string
+    public constructor(source: string, field: string) { owner = source label = field }
+    public method table(): string { return owner }
+    public method name(): string { return label }
+    public method valueType(): string { return "bool" }
+    public method eq(slot: string): Predicate { return Predicate(this,"=",slot,"bool") }
+    public method ne(slot: string): Predicate { return Predicate(this,"<>",slot,"bool") }
+}

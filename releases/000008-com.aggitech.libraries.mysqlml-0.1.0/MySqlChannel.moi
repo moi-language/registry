@@ -1,0 +1,8 @@
+package com.aggitech.libraries.mysqlml
+
+// A connected, ordered stream. Empty reads mean EOF or a transport error.
+interface MySqlChannel {
+    method send(packet: int32[]): bool;
+    method receive(): int32[];
+    method close(): bool;
+}

@@ -1,0 +1,141 @@
+package com.aggitech.libraries.sqlml
+import com.aggitech.libraries.sqlml.Column
+import com.aggitech.libraries.sqlml.WhereClause
+import com.aggitech.libraries.sqlml.OrderClause
+import moilang.library.meta.MetaNames
+import moilang.library.meta.MetaRecord
+import moilang.library.meta.MoiSource
+
+public class SelectQuery {
+    private var projection: Column[]
+    private var filters: WhereClause = WhereClause()
+    private var sort: OrderClause = OrderClause()
+    public var error: string = ""
+    public constructor(fields: Column[]) { projection = fields }
+
+    public method where(build: func(WhereClause) -> void): SelectQuery {
+        build(filters)
+        return this
+    }
+    public method order(build: func(OrderClause) -> void): SelectQuery {
+        build(sort)
+        return this
+    }
+    private method decimalText(value: int): string {
+        var n = value
+        if n > 0 { n = 0 - n }
+        var digits: int[] = []
+        while n < 0 {
+            digits.push(48 - (n % 10))
+            n = n / 10
+        }
+        var result: int[] = []
+        if value < 0 { result.push(45) }
+        if value == 0 { result.push(48) }
+        var i = digits.len()
+        while i > 0 {
+            i = i - 1
+            result.push(digits[i])
+        }
+        return bytesText(result)
+    }
+    private method marker(dialect: string, n: int32): string {
+        if dialect == "postgresql" { return "$" + decimalText(n) }
+        if dialect == "sqlserver" { return "@p" + decimalText(n) }
+        if dialect == "oracle" { return ":" + decimalText(n) }
+        return "?"
+    }
+    private method identifier(dialect: string, name: string): string {
+        if dialect == "mysql" { return "`" + name + "`" }
+        if dialect == "sqlserver" { return "[" + name + "]" }
+        return "\"" + name + "\""
+    }
+    private method fail(reason: string): string { error = reason return "" }
+
+    // Produce one method for insertion into the application's query class.
+    public method emit(dialect: string, methodName: string): string {
+        return render(dialect,methodName,false)
+    }
+    public method render(dialect: string, methodName: string, typed: bool): string {
+        error = ""
+        if dialect != "postgresql" && dialect != "mysql" && dialect != "sqlite" && dialect != "sqlserver" && dialect != "oracle" { return fail("unknown dialect") }
+        if !MetaNames.isIdentifier(methodName) || projection.len() == 0 { return fail("invalid method or empty projection") }
+        let table = projection[0].table()
+        if !MetaNames.isIdentifier(table) { return fail("invalid table") }
+        let selected = MetaRecord()
+        var sql = "SELECT "
+        for col in projection {
+            if col.table() != table || !selected.addField(col.name(),"Column") { return fail("mixed tables or duplicate projection") }
+            if selected.count() > 1 { sql = sql + ", " }
+            sql = sql + identifier(dialect,col.name())
+        }
+        sql = sql + " FROM " + identifier(dialect,table)
+        let args = MetaRecord()
+        var signature = "db: Database"
+        var bindings = ""
+        var i = 0
+        for term in filters.terms {
+            let col = term.field
+            let param = term.parameter
+            let op = term.op
+            if col.table() != table || !MetaNames.isIdentifier(col.name()) { return fail("foreign predicate column") }
+            if param == "db" || !args.addField(param,term.kind) { return fail("duplicate or invalid parameter " + param) }
+            if op != "=" && op != "<>" && op != "<" && op != ">" && op != ">=" && op != "<=" && op != "LIKE" { return fail("invalid operator") }
+            var binder = "text"
+            if term.kind == "int64" { binder = "int64" }
+            else if term.kind == "bool" { binder = "boolean" }
+            else if term.kind != "string" { return fail("invalid parameter type") }
+            if i == 0 { sql = sql + " WHERE " }
+            else {
+                if filters.joins[i] == "OR" { sql = sql + " OR " } else { sql = sql + " AND " }
+                bindings = bindings + ", "
+            }
+            sql = sql + identifier(dialect,col.name()) + " " + op + " " + marker(dialect,i + 1)
+            signature = signature + ", " + param + ": " + term.kind
+            bindings = bindings + "SqlValue." + binder + "(" + param + ")"
+            i = i + 1
+        }
+        i = 0
+        for col in sort.fields {
+            if col.table() != table || !MetaNames.isIdentifier(col.name()) { return fail("foreign order column") }
+            if i == 0 { sql = sql + " ORDER BY " } else { sql = sql + ", " }
+            sql = sql + identifier(dialect,col.name())
+            if sort.descending[i] { sql = sql + " DESC" } else { sql = sql + " ASC" }
+            i = i + 1
+        }
+        var result = "Row"
+        var call = "db.query(" + MoiSource.quote(sql) + ",params)"
+        if typed {
+            result = methodName + "Row"
+            call = "db.queryAs<" + result + ">(" + MoiSource.quote(sql) + ",params," + methodName + "Mapper())"
+        }
+        let head = "    public static method " + methodName + "(" + signature + "): Result<" + result + "[],DatabaseError> {\n"
+        return head + "        let params: SqlValue[] = [" + bindings + "]\n        return " + call + "\n    }\n"
+    }
+    public method mapper(methodName: string): string {
+        if !MetaNames.isIdentifier(methodName) { return fail("invalid method") }
+        let model = methodName + "Row"
+        var fields = ""
+        var reads = ""
+        var values = ""
+        var i = 0
+        for col in projection {
+            let kind = col.valueType()
+            if !MetaNames.isIdentifier(col.name()) { return fail("invalid column") }
+            var getter = "asText"
+            if kind == "int64" { getter = "asInt64" }
+            else if kind == "bool" { getter = "asBoolean" }
+            else if kind != "string" { return fail("unsupported result type") }
+            let index = decimalText(i)
+            fields = fields + "    public var " + col.name() + ": " + kind + "\n"
+            reads = reads + "        let v" + index + " = row.at(" + index + ")!\n"
+            reads = reads + "        let f" + index + " = v" + index + "." + getter + "()!\n"
+            if i > 0 { values = values + ", " }
+            values = values + "f" + index
+            i = i + 1
+        }
+        let header = "public class " + model + " {\n" + fields + "}\n\nprivate class " + methodName + "Mapper : RowMapper<" + model + "> {\n"
+        let map = "    public method map(row: Row): Result<" + model + ",DatabaseError> {\n"
+        return header + map + reads + "        return Success<" + model + ">(" + model + "(" + values + "))\n    }\n}\n\n"
+    }
+}

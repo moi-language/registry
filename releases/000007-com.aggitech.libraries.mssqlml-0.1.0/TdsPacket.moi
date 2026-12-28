@@ -1,0 +1,173 @@
+package com.aggitech.libraries.mssqlml
+import com.aggitech.libraries.mssqlml.MsSqlReply
+import moilang.library.core.Option
+import moilang.library.database.CommandResult
+import moilang.library.database.Row
+import moilang.library.database.SqlKind
+import moilang.library.database.SqlValue
+import moilang.library.text.utf16.Utf16
+
+// TDS 7.1, RPC sp_executesql. No SQL literal interpolation.
+public class TdsPacket {
+    public var data: int32[] = []
+    public var valid: bool = true
+    private var pos: int32 = 0
+    public method read(width: int32): int64 {
+        var n: int64 = 0
+        var i = 0
+        if width < 0 || width > 8 || pos + width > data.len() { valid = false return 0 }
+        while i < width {
+            i = i + 1
+            n = n * 256 + data[pos + width - i]
+        }
+        pos = pos + width
+        return n
+    }
+    public method put(n: int64, width: int32): void {
+        var v = n
+        var i = 0
+        while i < width {
+            let low = v & 255
+            data.push(uint8(low))
+            v = v >> 8
+            i = i + 1
+        }
+    }
+    public method append(bytes: int32[]): void { for b in bytes { data.push(b) } }
+    private method decimalText(value: int): string {
+        var n = value
+        if n > 0 { n = 0 - n }
+        var digits: int[] = []
+        while n < 0 {
+            digits.push(48 - (n % 10))
+            n = n / 10
+        }
+        var result: int[] = []
+        if value < 0 { result.push(45) }
+        if value == 0 { result.push(48) }
+        var i = digits.len()
+        while i > 0 {
+            i = i - 1
+            result.push(digits[i])
+        }
+        return bytesText(result)
+    }
+    private method unicode(value: string): void {
+        let encoded = Utf16.encode(value)
+        var empty: int32[] = []
+        let units = encoded.valueOr(empty)
+        if !encoded.isSuccess() || units.len() > 4000 { valid = false return }
+        put(units.len() * 2,2)
+        for u in units { put(u,2) }
+    }
+    private method nvarchar(value: string, missing: bool): void {
+        data.push(231)
+        put(8000,2)
+        append([9,4,208,0,52])
+        if missing { put(65535,2) } else { unicode(value) }
+    }
+    public method rpc(sql: string, params: SqlValue[]): void {
+        put(65535,2)
+        put(10,2)
+        put(0,2)
+        put(0,2)
+        nvarchar(sql,false)
+        if params.len() == 0 { return }
+        var defs = ""
+        var i = 0
+        for value in params {
+            if i > 0 { defs = defs + "," }
+            i = i + 1
+            defs = defs + "@p" + decimalText(i)
+            if value.kind() == SqlKind.Int64 { defs = defs + " bigint" }
+            else if value.kind() == SqlKind.Text || value.isNull() { defs = defs + " nvarchar(4000)" }
+            else if value.kind() == SqlKind.Boolean { defs = defs + " bit" }
+            else { valid = false return }
+            if i > 200 { valid = false return }
+        }
+        put(0,2)
+        nvarchar(defs,false)
+        for value in params {
+            put(0,2)
+            if value.kind() == SqlKind.Int64 {
+                append([38,8,8])
+                put(value.asInt64().valueOr(0),8)
+            } else if value.kind() == SqlKind.Boolean {
+                append([104,1,1])
+                if value.asBoolean().valueOr(false) { data.push(1) } else { data.push(0) }
+            } else { nvarchar(value.asText().valueOr(""),value.isNull()) }
+        }
+    }
+    private method stringField(n: int64): string {
+        var units: int32[] = []
+        if n < 0 || n > 4000 || n * 2 > data.len() - pos { valid = false return "" }
+        while units.len() < n {
+            units.push(data[pos] + 256 * data[pos + 1])
+            pos = pos + 2
+        }
+        let decoded = Utf16.decode(units)
+        if !decoded.isSuccess() { valid = false }
+        return decoded.valueOr("")
+    }
+    private method field(kind: int64): SqlValue {
+        if kind == 231 || kind == 239 {
+            let size = read(2)
+            if size == 65535 { return SqlValue.nullValue() }
+            if size % 2 != 0 { valid = false }
+            return SqlValue.text(stringField(size / 2))
+        }
+        var width: int64 = 4
+        if kind == 127 { width = 8 }
+        if kind == 50 { width = 1 }
+        if kind == 38 || kind == 104 {
+            width = read(1)
+            if width == 0 { return SqlValue.nullValue() }
+        }
+        if width != 1 && width != 2 && width != 4 && width != 8 { valid = false return SqlValue.nullValue() }
+        var number = read(uint8(width))
+        if kind == 50 || kind == 104 { return SqlValue.boolean(number != 0) }
+        if width == 4 && number >= 2147483648 { number = number - 4294967296 }
+        if width == 2 && number >= 32768 { number = number - 65536 }
+        return SqlValue.int64(number)
+    }
+    public method parse(reply: MsSqlReply): bool {
+        var names: string[] = []
+        var types: int64[] = []
+        var finished = false
+        while pos < data.len() && valid {
+            let tag = read(1)
+            if tag == 129 {
+                if names.len() != 0 { return false }
+                let count = read(2)
+                if count > 1600 { return false }
+                while names.len() < count && valid {
+                    read(4)
+                    let kind = read(1)
+                    if kind == 231 || kind == 239 { read(7) }
+                    else if kind == 38 || kind == 104 { read(1) }
+                    else if kind != 56 && kind != 127 && kind != 50 { return false }
+                    types.push(kind)
+                    names.push(stringField(read(1)))
+                }
+            } else if tag == 209 {
+                if names.len() == 0 { return false }
+                let row = Row()
+                var i = 0
+                while i < names.len() {
+                    row.add(names[i],field(types[i]))
+                    i = i + 1
+                }
+                reply.rows.push(row)
+            } else if tag == 121 { read(4) }
+            else if tag == 253 || tag == 254 || tag == 255 {
+                let flags = read(2)
+                read(2)
+                let count = read(4)
+                if (flags & 258) != 0 { return false }
+                if (flags & 16) != 0 { reply.command = CommandResult(Option.of<int64>(count),Option<SqlValue>()) }
+                finished = (flags & 1) == 0
+            } else { return false }
+        }
+        return valid && finished
+    }
+}

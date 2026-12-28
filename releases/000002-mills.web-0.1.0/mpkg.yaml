@@ -1,0 +1,7 @@
+formatVersion: 1
+name: "mills-web"
+version: "0.1.0"
+rootPackage: "mills.web"
+sourceDir: "."
+dependencies:
+  mills.core: "^0.1.0"

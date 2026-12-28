@@ -1,0 +1,59 @@
+package com.aggitech.libraries.pgml
+import com.aggitech.libraries.pgml.PgChannel
+import com.aggitech.libraries.pgml.PgConnection
+import com.aggitech.libraries.pgml.PgSession
+import com.aggitech.libraries.pgml.PgSocket
+import moilang.library.core.Failure
+import moilang.library.core.Result
+import moilang.library.core.Success
+import moilang.library.database.DatabaseDriver
+import moilang.library.database.DatabaseError
+import moilang.library.database.DriverCapabilities
+import moilang.library.database.DriverConnection
+
+public class PgDriver : DatabaseDriver {
+    private var user: string
+    private var port: int32
+    public constructor(role: string, localPort: int32) {
+        user = role
+        port = localPort
+    }
+    public method name(): string { return "postgresql" }
+    public method capabilities(): DriverCapabilities {
+        return DriverCapabilities(true,true,true,false,false,false)
+    }
+
+    private method validName(value: string): bool {
+        let data = textBytes(value)
+        if data.len() == 0 || data.len() > 63 { return false }
+        for c in data {
+            if c < 32 || c == 127 { return false }
+        }
+        return true
+    }
+
+    // connectionString is the database name. The transport is loopback only.
+    public method connect(connectionString: string): Result<DriverConnection, DatabaseError> {
+        if !validName(user) || !validName(connectionString) || port < 1 || port > 65535 {
+            return Failure<DatabaseError>(DatabaseError("connect",116,"invalid role, database or port"))
+        }
+        let socket = PgSocket()
+        if !socket.open(port) {
+            socket.close()
+            return Failure<DatabaseError>(DatabaseError("connect",117,"loopback unavailable"))
+        }
+        return attach(socket,connectionString)
+    }
+
+    // Takes ownership of an already connected stream, including on failure.
+    public method attach(channel: PgChannel, database: string): Result<DriverConnection, DatabaseError> {
+        if !validName(user) || !validName(database) {
+            channel.close()
+            return Failure<DatabaseError>(DatabaseError("connect",116,"invalid role or database"))
+        }
+        let session = PgSession(channel)
+        session.login(user,database)!
+        let connection: DriverConnection = PgConnection(session)
+        return Success<DriverConnection>(connection)
+    }
+}

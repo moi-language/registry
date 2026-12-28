@@ -1,0 +1,85 @@
+package com.aggitech.libraries.mssqlml
+import com.aggitech.libraries.mssqlml.MsSqlChannel
+import com.aggitech.libraries.mssqlml.MsSqlReply
+import com.aggitech.libraries.mssqlml.TdsPacket
+import moilang.library.core.Result
+import moilang.library.core.Failure
+import moilang.library.core.Success
+import moilang.library.database.DatabaseError
+import moilang.library.database.SqlValue
+
+public class MsSqlSession {
+    private var stream: MsSqlChannel
+    public var closed: bool = false
+    private var chunk: int32[] = []
+    private var cursor: int32 = 0
+    public constructor(channel: MsSqlChannel) { stream = channel }
+    public method close(): Result<void, DatabaseError> {
+        if closed { return Success<void>() }
+        closed = true
+        let channel = stream
+        if !channel.close() { return Failure<DatabaseError>(DatabaseError("close",101,"transport close failed")) }
+        return Success<void>()
+    }
+
+    private method nextByte(): int32 {
+        if cursor == chunk.len() {
+            let channel = stream
+            chunk = channel.receive()
+            cursor = 0
+        }
+        if chunk.len() == 0 { return -1 }
+        let value = chunk[cursor]
+        cursor = cursor + 1
+        return value
+    }
+
+    private method exchange(body: int32[], reply: MsSqlReply): bool {
+        let channel = stream
+        var pos = 0
+        var seq = 1
+        while pos < body.len() {
+            var n = body.len() - pos
+            var last = 1
+            if n > 504 { n = 504 last = 0 }
+            var frame: int32[] = [3,last,uint8((n + 8) / 256),uint8((n + 8) % 256),0,0,seq,0]
+            var i = 0
+            while i < n { frame.push(body[pos]) pos = pos + 1 i = i + 1 }
+            if !channel.send(frame) { return false }
+            seq = (seq + 1) % 256
+        }
+        let packet = TdsPacket()
+        while packet.data.len() < 16777216 {
+            if nextByte() != 4 { return false }
+            let flags = nextByte()
+            let high = nextByte()
+            let low = nextByte()
+            var n = high * 256 + low - 8
+            if flags < 0 || high < 0 || low < 0 || n <= 0 { return false }
+            var i = 0
+            while i < 4 { if nextByte() < 0 { return false } i = i + 1 }
+            while n > 0 {
+                let b = nextByte()
+                if b < 0 { return false }
+                packet.data.push(b)
+                n = n - 1
+            }
+            if (flags & 1) != 0 { return packet.parse(reply) }
+        }
+        return false
+    }
+    public method run(sql: string, params: SqlValue[], query: bool): Result<MsSqlReply,DatabaseError> {
+        let packet = TdsPacket()
+        packet.rpc(sql,params)
+        if closed || !packet.valid { return Failure<DatabaseError>(DatabaseError("bind",1,"closed session or unsupported input")) }
+        let reply = MsSqlReply()
+        if !exchange(packet.data,reply) {
+            close()
+            return Failure<DatabaseError>(DatabaseError("rpc",2,"failed or unsupported TDS response"))
+        }
+        return Success<MsSqlReply>(reply)
+    }
+    public method control(op: string): Result<void,DatabaseError> {
+        return Failure<DatabaseError>(DatabaseError(op,3,"transaction control unsupported"))
+    }
+}

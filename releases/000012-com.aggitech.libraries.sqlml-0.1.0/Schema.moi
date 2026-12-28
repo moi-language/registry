@@ -1,0 +1,135 @@
+package com.aggitech.libraries.sqlml
+import moilang.library.database.SqlValue
+import moilang.library.meta.MetaNames
+import moilang.library.meta.MetaRecord
+import moilang.library.meta.MoiSource
+import moilang.library.text.Strings
+import moilang.library.database.Row
+
+// Input must be grouped by table and ordered by ordinal position.
+public class Schema {
+    private var tables: MetaRecord = MetaRecord()
+    private var columns: MetaRecord = MetaRecord()
+    private var current: string = ""
+    private var source: string = ""
+    private var members: string = ""
+    private var layouts: string = ""
+    private var names: string = ""
+    public var error: string = ""
+
+    private method reject(message: string): bool { error = message return false }
+    private method upper(word: string): string {
+        var bytes = textBytes(word)
+        var i = 0
+        while i < bytes.len() {
+            if bytes[i] >= 97 && bytes[i] <= 122 { bytes[i] = bytes[i] - 32 }
+            i = i + 1
+        }
+        return bytesText(bytes)
+    }
+    private method columnType(sqlType: string): string {
+        let t = upper(sqlType)
+        if t == "INT" || t == "INTEGER" || t == "BIGINT" || t == "SMALLINT" || t == "INT8" || t == "INT4" || t == "INT2" { return "IntColumn" }
+        if t == "CHAR" || t == "VARCHAR" || t == "VARCHAR2" || t == "NVARCHAR2" || t == "NVARCHAR" || t == "TEXT" || t == "CHARACTER VARYING" || t == "CHARACTER" || t == "NCHAR" { return "TextColumn" }
+        if t == "BOOLEAN" || t == "BOOL" || t == "BIT" { return "BoolColumn" }
+        return ""
+    }
+    public method add(table: string, name: string, sqlType: string): bool {
+        if error != "" { return false }
+        if current != table {
+            if !this.tables.addField(table,"Table") { return reject("Invalid or repeated table " + table) }
+            if current != "" {
+                source = source + "}\n\n"
+                layouts = layouts + layout()
+            }
+            names = ""
+            current = table
+            members = members + "    public method " + table + "(): " + table + "Table { return " + table + "Table() }\n"
+            columns = MetaRecord()
+            source = source + "public class " + table + "Table {\n"
+        }
+        let kind = columnType(sqlType)
+        if kind == "" { return reject("Unsupported SQL type " + sqlType + " in " + table + "." + name) }
+        if table == "" || !this.columns.addField(name,kind) { return reject("Invalid or duplicate column " + table + "." + name) }
+        let args = MoiSource.quote(table) + "," + MoiSource.quote(name)
+        if names != "" { names = names + "," }
+        names = names + MoiSource.quote(name)
+        source = source + "    public var " + name + ": " + kind + " = " + kind + "(" + args + ")\n"
+        return true
+    }
+    private method layout(): string {
+        let driver = "SqliteDriver(" + MoiSource.quote(current) + ",[" + names + "])"
+        return "    public static method " + current + "(): SqliteDriver { return " + driver + " }\n"
+    }
+    public method sqliteDrivers(pkg: string): string {
+        if error != "" || current == "" || !MetaNames.isIdentifier(pkg) { return "" }
+        let header = "package " + pkg + "\nimport com.aggitech.libraries.sqliteml.SqliteDriver\n\n"
+        return header + "public class Layout {\n" + layouts + layout() + "}\n"
+    }
+    public method catalog(rows: Row[]): bool {
+        if rows.len() == 0 { return reject("Empty catalog") }
+        for row in rows {
+            let table = row.at(0).valueOr(SqlValue.nullValue())
+            let name = row.at(1).valueOr(SqlValue.nullValue())
+            let kind = row.at(2).valueOr(SqlValue.nullValue())
+            if !add(table.asText().valueOr(""),name.asText().valueOr(""),kind.asText().valueOr("")) { return false }
+        }
+        return true
+    }
+
+    private method definition(table: string, tokens: string[]): bool {
+        if tokens.len() < 2 { return reject("Missing declared type in " + table) }
+        let head = upper(tokens[0])
+        if head == "CONSTRAINT" || head == "PRIMARY" || head == "UNIQUE" || head == "CHECK" || head == "FOREIGN" { return true }
+        return add(table,tokens[0],tokens[1])
+    }
+
+    // Parse the outer CREATE TABLE list. Quoted literals and nested expressions
+    // may themselves contain commas, closing parentheses and doubled quotes.
+    public method sqliteTable(table: string, ddl: string): bool {
+        if Strings.startsWith(table,"sqlite_") { return true }
+        if !Strings.startsWith(upper(ddl),"CREATE TABLE ") { return reject("Unsupported DDL for " + table) }
+        let data = textBytes(ddl)
+        var i = 0
+        while i < data.len() && data[i] != 40 { i = i + 1 }
+        i = i + 1
+        var depth = 1
+        var quote = 0
+        var word: int32[] = []
+        var tokens: string[] = []
+        while i < data.len() {
+            let c = data[i]
+            i = i + 1
+            if quote != 0 {
+                if c == quote {
+                    if i < data.len() && data[i] == quote { word.push(c) i = i + 1 }
+                    else { quote = 0 }
+                } else if depth == 1 { word.push(c) }
+            } else if c == 39 || c == 34 || c == 96 || c == 91 {
+                quote = c
+                if c == 91 { quote = 93 }
+            } else if (c == 45 && i < data.len() && data[i] == 45) || (c == 47 && i < data.len() && data[i] == 42) {
+                return reject("DDL comments unsupported in " + table)
+            } else {
+                if depth == 1 {
+                    if c == 40 || c == 41 || c == 44 || Strings.isAsciiSpace(c) {
+                        if word.len() > 0 { tokens.push(bytesText(word)) word = [] }
+                        if c == 44 || c == 41 {
+                            if !definition(table,tokens) { return false }
+                            tokens = []
+                        }
+                    } else { word.push(c) }
+                }
+                if c == 40 { depth = depth + 1 }
+                if c == 41 { depth = depth - 1 }
+                if depth == 0 { return current == table }
+            }
+        }
+        return reject("Unclosed CREATE TABLE for " + table)
+    }
+    public method emit(pkg: string): string {
+        if error != "" || current == "" || !MetaNames.isIdentifier(pkg) { return "" }
+        let prefix = "import com.aggitech.libraries.sqlml."
+        return "package " + pkg + "\n" + prefix + "IntColumn\n" + prefix + "TextColumn\n" + prefix + "BoolColumn\n\n" + source + "}\n\npublic class Tables {\n" + members + "}\n"
+    }
+}

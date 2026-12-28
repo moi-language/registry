@@ -1,0 +1,42 @@
+package mills.persistence
+import moilang.library.core.Result
+import moilang.library.core.Success
+import moilang.library.core.Failure
+import moilang.library.database.Database
+import moilang.library.database.DatabaseDriver
+import moilang.library.database.DatabaseError
+import moilang.library.database.DatabaseSession
+import moilang.library.database.DriverRegistry
+
+// One registry per application. Every operation owns a fresh connection.
+public class Persistence {
+    private var drivers: DriverRegistry = DriverRegistry()
+
+    public method register(alias: string, driver: DatabaseDriver): Result<void,DatabaseError> {
+        return this.drivers.register(alias,driver)
+    }
+
+    private method finish<T>(result: Result<T,DatabaseError>, closed: Result<void,DatabaseError>): Result<T,DatabaseError> {
+        return match closed {
+            Success(done) -> result,
+            Failure(cleanup) -> match result {
+                Success(value) -> Failure<DatabaseError>(cleanup),
+                Failure(first) -> Failure<DatabaseError>(first.withCleanup(cleanup.code()))
+            }
+        }
+    }
+
+    public method run<T>(alias: string, source: string, work: func(Database) -> Result<T,DatabaseError>): Result<T,DatabaseError> {
+        let registry = drivers
+        let db = registry.open(alias,source)!
+        let result = work(db)
+        return this.finish<T>(result,db.close())
+    }
+
+    public method transaction<T>(alias: string, source: string, work: func(DatabaseSession) -> Result<T,DatabaseError>): Result<T,DatabaseError> {
+        let registry = drivers
+        let db = registry.open(alias,source)!
+        let result = db.transaction<T>(work)
+        return this.finish<T>(result,db.close())
+    }
+}

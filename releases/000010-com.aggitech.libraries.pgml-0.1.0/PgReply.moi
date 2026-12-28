@@ -1,0 +1,172 @@
+package com.aggitech.libraries.pgml
+import moilang.library.core.Option
+import moilang.library.database.Row
+import moilang.library.database.SqlValue
+import moilang.library.database.CommandResult
+import moilang.library.math.Int64
+
+// Decode one complete backend message at a time. Values own their storage.
+public class PgReply {
+    public var rows: Row[] = []
+    public var status: int32 = 0
+    public var authenticated: bool = false
+    public var complete: bool = false
+    public var rejected: bool = false
+    public var tag: string = ""
+    private var affected: Option<int64> = Option<int64>()
+    private var names: string[] = []
+    private var types: int32[] = []
+    private var bytes: int32[] = []
+    private var pos: int32 = 0
+    private var valid: bool = true
+
+    public method result(): CommandResult { return CommandResult(affected,Option<SqlValue>()) }
+
+    private method read(n: int32): int32 {
+        var value = 0
+        var i = 0
+        while i < n {
+            if pos >= bytes.len() { valid = false return 0 }
+            value = value * 256 + bytes[pos]
+            pos = pos + 1
+            i = i + 1
+        }
+        return value
+    }
+    private method stringField(n: int32): string {
+        if n < 0 || n > bytes.len() - pos { valid = false return "" }
+        var out: int32[] = []
+        var i = 0
+        while i < n {
+            out.push(bytes[pos])
+            pos = pos + 1
+            i = i + 1
+        }
+        return bytesText(out)
+    }
+    private method terminated(): string {
+        var i = pos
+        while i < bytes.len() && bytes[i] != 0 { i = i + 1 }
+        if i == bytes.len() { valid = false return "" }
+        let value = stringField(i - pos)
+        pos = pos + 1
+        return value
+    }
+    private method integer(raw: int32[], start: int32): int64 {
+        var i = start
+        let negative = i < raw.len() && raw[i] == 45
+        if negative { i = i + 1 }
+        if i >= raw.len() { valid = false return 0 }
+        var value: int64 = 0
+        let min = Int64.minimum()
+        while i < raw.len() {
+            let d = raw[i] - 48
+            if d < 0 || d > 9 || value < min / 10 { valid = false return 0 }
+            value = value * 10
+            if value < min + d { valid = false return 0 }
+            value = value - d
+            i = i + 1
+        }
+        if negative { return value }
+        if value == min { valid = false return 0 }
+        return -value
+    }
+    private method nibble(c: int32): int32 {
+        if c >= 48 && c <= 57 { return c - 48 }
+        if c >= 97 && c <= 102 { return c - 87 }
+        if c >= 65 && c <= 70 { return c - 55 }
+        valid = false
+        return 0
+    }
+    private method decode(oid: int32, value: string): SqlValue {
+        if oid == 16 {
+            if value != "t" && value != "f" { valid = false }
+            return SqlValue.boolean(value == "t")
+        }
+        if oid == 20 || oid == 21 || oid == 23 {
+            return SqlValue.int64(integer(textBytes(value),0))
+        }
+        if oid == 17 {
+            let raw = textBytes(value)
+            if raw.len() < 2 || raw[0] != 92 || raw[1] != 120 || raw.len() % 2 != 0 {
+                valid = false
+                return SqlValue.nullValue()
+            }
+            var out: int32[] = []
+            var i = 2
+            while i < raw.len() {
+                out.push(nibble(raw[i]) * 16 + nibble(raw[i + 1]))
+                i = i + 2
+            }
+            return SqlValue.binary(out).valueOr(SqlValue.nullValue())
+        }
+        return SqlValue.text(value)
+    }
+    private method columns(): bool {
+        let n = read(2)
+        if names.len() != 0 || n > 1600 { return false }
+        var i = 0
+        while i < n && valid {
+            names.push(terminated())
+            read(4)
+            read(2)
+            types.push(read(4))
+            read(2)
+            read(4)
+            if read(2) != 0 { return false }
+            i = i + 1
+        }
+        return valid && pos == bytes.len()
+    }
+    private method rowData(): bool {
+        let n = read(2)
+        if n != names.len() { return false }
+        let row = Row()
+        var i = 0
+        while i < n && valid {
+            let size = read(4)
+            if size == -1 || size == 4294967295 {
+                row.add(names[i],SqlValue.nullValue())
+            } else {
+                let value = stringField(size)
+                row.add(names[i],decode(types[i],value))
+            }
+            i = i + 1
+        }
+        if !valid || pos != bytes.len() { return false }
+        rows.push(row)
+        return true
+    }
+    public method accept(kind: int32, body: int32[], startup: bool): bool {
+        bytes = body
+        pos = 0
+        if kind == 69 { rejected = true return !startup }
+        if kind == 78 || kind == 83 || kind == 65 { return true }
+        if kind == 90 {
+            if bytes.len() != 1 { return false }
+            status = bytes[0]
+            return status == 73 || status == 84 || status == 69
+        }
+        if startup {
+            if kind == 75 { return bytes.len() == 8 }
+            if kind != 82 || bytes.len() != 4 || read(4) != 0 { return false }
+            authenticated = true
+            return true
+        }
+        if kind == 49 || kind == 50 || kind == 110 { return bytes.len() == 0 }
+        if kind == 84 { return columns() }
+        if kind == 68 { return rowData() }
+        if kind == 67 {
+            tag = terminated()
+            let raw = textBytes(tag)
+            var i: int32 = raw.len()
+            while i > 0 && raw[i - 1] >= 48 && raw[i - 1] <= 57 { i = i - 1 }
+            if i < raw.len() && i > 0 && raw[i - 1] == 32 {
+                affected = Option.of<int64>(integer(raw,i))
+            }
+            complete = true
+            return valid && pos == bytes.len()
+        }
+        return false
+    }
+}

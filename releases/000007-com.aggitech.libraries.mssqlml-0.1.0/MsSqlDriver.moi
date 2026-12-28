@@ -1,0 +1,25 @@
+package com.aggitech.libraries.mssqlml
+import com.aggitech.libraries.mssqlml.MsSqlConnection
+import com.aggitech.libraries.mssqlml.MsSqlConnector
+import com.aggitech.libraries.mssqlml.MsSqlSession
+import moilang.library.core.Result
+import moilang.library.core.Success
+import moilang.library.database.DatabaseDriver
+import moilang.library.database.DatabaseError
+import moilang.library.database.DriverCapabilities
+import moilang.library.database.DriverConnection
+
+public class MsSqlDriver : DatabaseDriver {
+    private var connector: MsSqlConnector
+    public constructor(source: MsSqlConnector) { connector = source }
+    public method name(): string { return "sqlserver" }
+    public method capabilities(): DriverCapabilities {
+        return DriverCapabilities(false,true,false,false,false,false)
+    }
+    public method connect(connectionString: string): Result<DriverConnection,DatabaseError> {
+        let source = connector
+        let channel = source.open(connectionString)!
+        let handle: DriverConnection = MsSqlConnection(MsSqlSession(channel))
+        return Success<DriverConnection>(handle)
+    }
+}

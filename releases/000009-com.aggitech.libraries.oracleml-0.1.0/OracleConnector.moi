@@ -1,0 +1,11 @@
+package com.aggitech.libraries.oracleml
+import com.aggitech.libraries.oracleml.OracleCodec
+import com.aggitech.libraries.oracleml.OracleChannel
+import moilang.library.core.Result
+import moilang.library.database.DatabaseError
+
+// Return a dedicated stream after the server has authenticated the session.
+interface OracleConnector {
+    method open(alias: string): Result<OracleChannel,DatabaseError>;
+    method codec(channel: OracleChannel): OracleCodec;
+}

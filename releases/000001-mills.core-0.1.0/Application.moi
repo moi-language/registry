@@ -1,0 +1,69 @@
+package mills.core
+import moilang.library.collections.array.Array
+import moilang.library.logging.Logger
+import moilang.library.logging.LogLevel
+import mills.core.Component
+
+// Single owner. Registration order defines dependency order.
+public class Application {
+    private var pending: Array<Component> = Array<Component>()
+    private var components: Component[] = []
+    private var active: int32 = 0
+    private var phase: string = "new"
+    private var failed: int32 = -1
+    private var cleanup: int32 = 0
+    private var logs: Logger[] = []
+
+    public method withLogger(logger: Logger): Application {
+        if phase == "new" { logs = [logger] }
+        return this
+    }
+    private method event(level: int32, text: string): void {
+        if logs.len() > 0 { logs[0].log(level,text) }
+    }
+
+    public method state(): string { return phase }
+    public method failedAt(): int32 { return failed }
+    public method cleanupFailures(): int32 { return cleanup }
+    public method register(component: Component): bool {
+        if phase != "new" { return false }
+        this.pending.append(component)
+        return true
+    }
+    private method unwind(): void {
+        phase = "stopping"
+        while active > 0 {
+            active = active - 1
+            let component = components[active]
+            if !component.stop() { cleanup = cleanup + 1 event(LogLevel.error(),"mills.core.component.stop_failed") }
+        }
+    }
+    public method start(): bool {
+        if phase != "new" { return false }
+        phase = "starting"
+        components = this.pending.takeElements()
+        event(LogLevel.info(),"mills.core.starting")
+        while active < components.len() {
+            let component = components[active]
+            if !component.start() {
+                failed = active
+                unwind()
+                phase = "failed"
+                event(LogLevel.error(),"mills.core.start_failed")
+                return false
+            }
+            active = active + 1
+        }
+        phase = "running"
+        event(LogLevel.info(),"mills.core.running")
+        return true
+    }
+    public method stop(): bool {
+        if phase == "stopped" { return cleanup == 0 }
+        if phase != "running" { return false }
+        unwind()
+        phase = "stopped"
+        event(LogLevel.info(),"mills.core.stopped")
+        return cleanup == 0
+    }
+}
