@@ -1,0 +1,206 @@
+package mondas
+
+// RFC 1951 canonical codes. Offset 0..15 stores counts by bit length,
+// followed by the symbols in canonical order.
+func codeTable(lengths: int[], start: int, end: int): int[] {
+    var table: int[] = []
+    var width = 0
+    while width <= 15 {
+        table.push(0)
+        width = width + 1
+    }
+    width = 1
+    while width <= 15 {
+        var i = start
+        while i < end {
+            if lengths[i] == width {
+                table[width] = table[width] + 1
+                table.push(i - start)
+            }
+            i = i + 1
+        }
+        width = width + 1
+    }
+    return table
+}
+
+class DeflateReader {
+    var data: int[]
+    var bit: int
+    var limit: int
+    var failed: bool
+
+    private method bits(count: int): int {
+        if bit + count > limit { failed = true return 0 }
+        var value = 0
+        var i = 0
+        while i < count {
+            let b = (data[bit / 8] >> (bit % 8)) & 1
+            value = value + (b << i)
+            bit = bit + 1
+            i = i + 1
+        }
+        return value
+    }
+
+    private method symbol(table: int[]): int {
+        var index = 16
+        var code = 0
+        var width = 1
+        while width <= 15 {
+            code = code * 2 + bits(1)
+            if code < table[width] { return table[index + code] }
+            index = index + table[width]
+            code = code - table[width]
+            width = width + 1
+        }
+        failed = true
+        return 0
+    }
+
+    private method block(out: int[], expected: int, kind: int): bool {
+        var lengths: int[] = []
+        var split = 288
+        if kind == 1 {
+            while lengths.len() < 144 { lengths.push(8) }
+            while lengths.len() < 256 { lengths.push(9) }
+            while lengths.len() < 280 { lengths.push(7) }
+            while lengths.len() < 288 { lengths.push(8) }
+            while lengths.len() < 320 { lengths.push(5) }
+        } else {
+            split = bits(5) + 257
+            let total = split + bits(5) + 1
+            let count = bits(4) + 4
+            let order: int[] = [16,17,18,0,8,7,9,6,10,5,11,4,12,3,13,2,14,1,15]
+            var sizes: int[] = []
+            while sizes.len() < 19 { sizes.push(0) }
+            var i = 0
+            while i < count {
+                sizes[order[i]] = bits(3)
+                i = i + 1
+            }
+            let codes = codeTable(sizes,0,19)
+            while lengths.len() < total {
+                var n = symbol(codes)
+                var repeat = 1
+                if n == 16 {
+                    if lengths.len() == 0 { return false }
+                    n = lengths[lengths.len() - 1]
+                    repeat = 3 + bits(2)
+                } else if n == 17 {
+                    n = 0
+                    repeat = 3 + bits(3)
+                } else if n == 18 {
+                    n = 0
+                    repeat = 11 + bits(7)
+                }
+                if failed || lengths.len() + repeat > total { return false }
+                while repeat > 0 {
+                    lengths.push(n)
+                    repeat = repeat - 1
+                }
+            }
+        }
+        let literals = codeTable(lengths,0,split)
+        let distances = codeTable(lengths,split,lengths.len())
+        let bases: int[] = [3,4,5,6,7,8,9,10,11,13,15,17,19,23,27,31,35,43,51,59,67,83,99,115,131,163,195,227,258]
+        while failed == false {
+            let token = symbol(literals)
+            if token == 256 { return true }
+            if out.len() >= expected || token > 285 { return false }
+            if token < 256 { out.push(token) }
+            else {
+                let k = token - 257
+                var length = bases[k]
+                if k >= 8 && k < 28 { length = length + bits(k / 4 - 1) }
+                let d = symbol(distances)
+                if d > 29 { return false }
+                var distance = d + 1
+                if d >= 4 {
+                    let extra = d / 2 - 1
+                    distance = 1 + ((2 + d % 2) << extra) + bits(extra)
+                }
+                if distance > out.len() || out.len() + length > expected { return false }
+                while length > 0 {
+                    out.push(out[out.len() - distance])
+                    length = length - 1
+                }
+            }
+        }
+        return false
+    }
+
+    public method unpack(out: int[], expected: int): bool {
+        var last = 0
+        while last == 0 && failed == false {
+            last = bits(1)
+            let kind = bits(2)
+            if kind == 3 { return false }
+            if kind == 0 {
+                bit = (bit + 7) / 8 * 8
+                var n = bits(16)
+                if n + bits(16) != 65535 || out.len() + n > expected { return false }
+                while n > 0 {
+                    out.push(bits(8))
+                    n = n - 1
+                }
+            } else if block(out,expected,kind) == false { return false }
+        }
+        return failed == false && out.len() == expected
+    }
+}
+
+// Only inspect named XML parts. Never extract paths to disk.
+class WorkbookZip {
+    var bytes: int[]
+    private method word(p: int): int { return bytes[p] + 256 * bytes[p + 1] }
+    private method size(p: int): int { return word(p) + 65536 * word(p + 2) }
+    public method part(name: string): int[] {
+        var empty: int[] = []
+        var p = bytes.len() - 22
+        while p >= 0 && p >= bytes.len() - 65557 && size(p) != 101010256 { p = p - 1 }
+        if p < 0 || p < bytes.len() - 65557 { return empty }
+        var count = word(p + 10)
+        p = size(p + 16)
+        while count > 0 && p >= 0 && p + 46 <= bytes.len() {
+            if size(p) != 33639248 { return empty }
+            let end = p + 46 + word(p + 28)
+            if end > bytes.len() { return empty }
+            if spanZip(bytes,p + 46,end) == name {
+                let local = size(p + 42)
+                if local < 0 || local + 30 > bytes.len() || size(local) != 67324752 { return empty }
+                let start = local + 30 + word(local + 26) + word(local + 28)
+                let packed = size(p + 20)
+                let expected = size(p + 24)
+                if packed < 0 || start + packed > bytes.len() || expected < 0 || expected > 4194304 { return empty }
+                var out: int[] = []
+                if word(p + 10) == 0 && packed == expected {
+                    var i = start
+                    while i < start + packed {
+                        out.push(bytes[i])
+                        i = i + 1
+                    }
+                    return out
+                }
+                if word(p + 10) == 8 {
+                    let reader = DeflateReader(bytes,start * 8,(start + packed) * 8,false)
+                    if reader.unpack(out,expected) { return out }
+                }
+                return empty
+            }
+            p = end + word(p + 30) + word(p + 32)
+            count = count - 1
+        }
+        return empty
+    }
+}
+
+func spanZip(b: int[], start: int, end: int): string {
+    var data: int[] = []
+    var i = start
+    while i < end {
+        data.push(b[i])
+        i = i + 1
+    }
+    return bytesText(data)
+}

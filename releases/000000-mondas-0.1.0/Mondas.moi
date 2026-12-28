@@ -1,0 +1,796 @@
+package mondas
+import mondas.WorkbookZip
+import moilang.library.runtime.files.Files
+
+// Decimal integers are parsed strictly. Empty cells are missing.
+public func isInteger(value: string): bool {
+    let b = textBytes(value)
+    var i = 0
+    if b.len() > 0 && b[0] == 45 { i = 1 }
+    if i == b.len() { return false }
+    while i < b.len() {
+        if b[i] < 48 || b[i] > 57 { return false }
+        i = i + 1
+    }
+    return true
+}
+
+public func integerValue(value: string): int {
+    if isInteger(value) == false { return 0 }
+    let b = textBytes(value)
+    var i = 0
+    var n = 0
+    if b[0] == 45 { i = 1 }
+    while i < b.len() {
+        n = n * 10 + (b[i] - 48)
+        i = i + 1
+    }
+    if b[0] == 45 { return 0 - n }
+    return n
+}
+
+public func decimalText(value: int): string {
+    var n = value
+    if n > 0 { n = 0 - n }
+    var digits: int[] = []
+    while n < 0 {
+        digits.push(48 - (n % 10))
+        n = n / 10
+    }
+    var result: int[] = []
+    if value < 0 { result.push(45) }
+    if value == 0 { result.push(48) }
+    var i = digits.len()
+    while i > 0 {
+        i = i - 1
+        result.push(digits[i])
+    }
+    return bytesText(result)
+}
+
+class Series {
+    var values: string[]
+
+    public method size(): int { return values.len() }
+
+    // Numeric reductions skip empty cells. Validate with numeric() first.
+    public method meanInt(): int {
+        let n = count()
+        if n == 0 { return 0 }
+        return sum() / n
+    }
+
+    private method extreme(low: bool): int {
+        var seen = false
+        var best = 0
+        var i = 0
+        while i < values.len() {
+            if values[i] != "" {
+                let n = integerValue(values[i])
+                if seen == false || (low && n < best) || (low == false && n > best) {
+                    best = n
+                    seen = true
+                }
+            }
+            i = i + 1
+        }
+        return best
+    }
+
+    public method min(): int { return extreme(true) }
+    public method max(): int { return extreme(false) }
+
+    public method fillNA(replacement: string): Series {
+        var data: string[] = []
+        var i = 0
+        while i < values.len() {
+            if values[i] == "" { data.push(replacement) }
+            else { data.push(values[i]) }
+            i = i + 1
+        }
+        return Series(data)
+    }
+    public method at(index: int): string { return values[index] }
+
+    public method count(): int {
+        var n = 0
+        var i = 0
+        while i < values.len() {
+            if values[i] != "" { n = n + 1 }
+            i = i + 1
+        }
+        return n
+    }
+
+    public method numeric(): bool {
+        var i = 0
+        while i < values.len() {
+            if values[i] != "" && isInteger(values[i]) == false { return false }
+            i = i + 1
+        }
+        return true
+    }
+
+    public method sum(): int {
+        var total = 0
+        var i = 0
+        while i < values.len() {
+            total = total + integerValue(values[i])
+            i = i + 1
+        }
+        return total
+    }
+}
+
+// Flat row-major storage. Every transformation builds a separate frame.
+class DataFrame {
+    var names: string[]
+    var cells: string[]
+    var error: string
+
+    public method columns(): int { return names.len() }
+    public method rows(): int {
+        if names.len() == 0 { return 0 }
+        return cells.len() / names.len()
+    }
+    public method indexOf(name: string): int {
+        var j = 0
+        while j < names.len() {
+            if names[j] == name { return j }
+            j = j + 1
+        }
+        return 0 - 1
+    }
+
+    public method column(name: string): Series {
+        var data: string[] = []
+        var i = indexOf(name)
+        if i < 0 { return Series(data) }
+        while i < cells.len() {
+            data.push(cells[i])
+            i = i + names.len()
+        }
+        return Series(data)
+    }
+
+    public method at(row: int, name: string): string {
+        let j = indexOf(name)
+        if row < 0 || row >= rows() || j < 0 { return "" }
+        return cells[row * names.len() + j]
+    }
+
+    private method takeRows(order: int[]): DataFrame {
+        var header: string[] = []
+        var data: string[] = []
+        var j = 0
+        while j < names.len() {
+            header.push(names[j])
+            j = j + 1
+        }
+        var i = 0
+        while i < order.len() {
+            j = 0
+            while j < names.len() {
+                data.push(cells[order[i] * names.len() + j])
+                j = j + 1
+            }
+            i = i + 1
+        }
+        return DataFrame(header, data, error)
+    }
+
+    public method head(n: int): DataFrame {
+        var order: int[] = []
+        var i = 0
+        while i < n && i < rows() {
+            order.push(i)
+            i = i + 1
+        }
+        return takeRows(order)
+    }
+
+    public method select(labels: string[]): DataFrame {
+        if error != "" { return frameError(error) }
+        if labels.len() == 0 { return frameError("empty selection") }
+        var indices: int[] = []
+        var j = 0
+        while j < labels.len() {
+            let pos = indexOf(labels[j])
+            if pos < 0 { return frameError("unknown column") }
+            var k = 0
+            while k < j {
+                if indices[k] == pos { return frameError("duplicate column") }
+                k = k + 1
+            }
+            indices.push(pos)
+            j = j + 1
+        }
+        var data: string[] = []
+        var i = 0
+        while i < cells.len() {
+            j = 0
+            while j < indices.len() {
+                data.push(cells[i + indices[j]])
+                j = j + 1
+            }
+            i = i + names.len()
+        }
+        return DataFrame(labels, data, "")
+    }
+
+    public method filterEq(name: string, value: string): DataFrame {
+        if error != "" { return frameError(error) }
+        let pos = indexOf(name)
+        if pos < 0 { return frameError("unknown column") }
+        var order: int[] = []
+        var i = 0
+        while i < rows() {
+            if cells[i * names.len() + pos] == value { order.push(i) }
+            i = i + 1
+        }
+        return takeRows(order)
+    }
+
+    public method dropNA(): DataFrame {
+        var order: int[] = []
+        var i = 0
+        while i < rows() {
+            var j = 0
+            while j < names.len() && cells[i * names.len() + j] != "" { j = j + 1 }
+            if j == names.len() { order.push(i) }
+            i = i + 1
+        }
+        return takeRows(order)
+    }
+
+    // Stable insertion sort on row indices. Missing values always go last.
+    public method sortByInt(name: string, ascending: bool): DataFrame {
+        if error != "" { return frameError(error) }
+        let pos = indexOf(name)
+        if pos < 0 { return frameError("unknown column") }
+        var order: int[] = []
+        var missing: int[] = []
+        var keys: int[] = []
+        var i = 0
+        while i < rows() {
+            let value = cells[i * names.len() + pos]
+            let n = integerValue(value)
+            keys.push(n)
+            if value == "" { missing.push(i) }
+            else {
+                if isInteger(value) == false { return frameError("expected integer") }
+                var j = order.len()
+                order.push(i)
+                while j > 0 {
+                    let prev = keys[order[j - 1]]
+                    if ascending && prev <= n { break }
+                    if ascending == false && prev >= n { break }
+                    order[j] = order[j - 1]
+                    j = j - 1
+                }
+                order[j] = i
+            }
+            i = i + 1
+        }
+        i = 0
+        while i < missing.len() {
+            order.push(missing[i])
+            i = i + 1
+        }
+        return takeRows(order)
+    }
+
+    public method groupSum(key: string, name: string): DataFrame {
+        if error != "" { return frameError(error) }
+        let a = indexOf(key)
+        let b = indexOf(name)
+        if a < 0 || b < 0 { return frameError("unknown column") }
+        if a == b { return frameError("duplicate column") }
+        var groups: string[] = []
+        var totals: int[] = []
+        var i = 0
+        while i < cells.len() {
+            let value = cells[i + b]
+            if value != "" && isInteger(value) == false { return frameError("expected integer") }
+            var j = 0
+            while j < groups.len() && groups[j] != cells[i + a] { j = j + 1 }
+            if j == groups.len() {
+                groups.push(cells[i + a])
+                totals.push(0)
+            }
+            totals[j] = totals[j] + integerValue(value)
+            i = i + names.len()
+        }
+        var data: string[] = []
+        i = 0
+        while i < groups.len() {
+            data.push(groups[i])
+            data.push(decimalText(totals[i]))
+            i = i + 1
+        }
+        return DataFrame([key, name], data, "")
+    }
+
+    public method toCsv(): string {
+        var out: int[] = []
+        var i = 0
+        while i < names.len() + cells.len() {
+            var value = ""
+            if i < names.len() { value = names[i] }
+            else { value = cells[i - names.len()] }
+            let b = textBytes(value)
+            var quote = false
+            var j = 0
+            while j < b.len() {
+                if b[j] == 34 || b[j] == 44 || b[j] == 10 || b[j] == 13 { quote = true }
+                j = j + 1
+            }
+            if quote { out.push(34) }
+            j = 0
+            while j < b.len() {
+                if b[j] == 34 { out.push(34) }
+                out.push(b[j])
+                j = j + 1
+            }
+            if quote { out.push(34) }
+            i = i + 1
+            if i % names.len() == 0 { out.push(10) }
+            else { out.push(44) }
+        }
+        return bytesText(out)
+    }
+}
+
+public func frameError(message: string): DataFrame {
+    var header: string[] = []
+    var data: string[] = []
+    return DataFrame(header, data, message)
+}
+
+public func parseDelimited(text: string, separator: int): DataFrame {
+    let bytes = textBytes(text)
+    var header: string[] = []
+    var data: string[] = []
+    var field: int[] = []
+    var quoted = false
+    var closed = false
+    var first = true
+    var width = 0
+    var i = 0
+    while i <= bytes.len() {
+        var c = 10
+        if i < bytes.len() { c = bytes[i] }
+        if quoted {
+            if c == 34 {
+                if i + 1 < bytes.len() && bytes[i + 1] == 34 {
+                    field.push(34)
+                    i = i + 1
+                } else {
+                    quoted = false
+                    closed = true
+                }
+            } else { field.push(c) }
+        } else {
+            if c == separator || c == 10 || c == 13 {
+                if i == bytes.len() && width == 0 && field.len() == 0 && closed == false { break }
+                let value = bytesText(field)
+                if first {
+                    if value == "" { return frameError("empty header") }
+                    var j = 0
+                    while j < header.len() {
+                        if header[j] == value { return frameError("duplicate header") }
+                        j = j + 1
+                    }
+                    header.push(value)
+                } else { data.push(value) }
+                var empty: int[] = []
+                field = empty
+                closed = false
+                width = width + 1
+                if c != separator {
+                    if width != header.len() { return frameError("row width mismatch") }
+                    first = false
+                    width = 0
+                    if c == 13 && i + 1 < bytes.len() && bytes[i + 1] == 10 { i = i + 1 }
+                }
+            } else {
+                if closed { return frameError("unexpected text after quote") }
+                if c == 34 {
+                    if field.len() != 0 { return frameError("unexpected quote") }
+                    quoted = true
+                } else { field.push(c) }
+            }
+        }
+        i = i + 1
+    }
+    if quoted { return frameError("unclosed quote") }
+    if first { return frameError("missing header") }
+    return DataFrame(header, data, "")
+}
+
+class Mondas {
+    public method readXlsx(path: string): DataFrame { return readSheet(path,1) }
+
+    public method readSheet(path: string, number: int): DataFrame {
+        if Files.exists(path) == false { return frameError("file not found") }
+        let zip = WorkbookZip(Files.readBytes(path))
+        let sheet = zip.part("xl/worksheets/sheet" + decimalText(number) + ".xml")
+        if sheet.len() == 0 { return frameError("missing or unsupported worksheet") }
+        let shared = zip.part("xl/sharedStrings.xml")
+        let strings = SheetXml(shared,0)
+        var pool: string[] = []
+        while strings.seek("si") { pool.push(strings.content("si")) }
+        let xml = SheetXml(sheet,0)
+        var header: string[] = []
+        var data: string[] = []
+        var first = true
+        while xml.seek("row") {
+            if xml.emptyTag() { continue }
+            var col = 0
+            while xml.nextCell() {
+                let ref = textBytes(xml.attribute("r"))
+                var target = 0
+                var i = 0
+                while i < ref.len() && ref[i] >= 65 && ref[i] <= 90 {
+                    target = target * 26 + ref[i] - 64
+                    if target > 16384 { return frameError("column out of range") }
+                    i = i + 1
+                }
+                if target == 0 { target = col + 1 }
+                if target <= col || (first && target != col + 1) { return frameError("invalid cell order or header gap") }
+                if first == false && target > header.len() { return frameError("row wider than header") }
+                while col + 1 < target {
+                    data.push("")
+                    col = col + 1
+                }
+                let kind = xml.attribute("t")
+                var value = ""
+                if xml.emptyTag() == false { value = xml.content("c") }
+                if kind == "s" && value != "" {
+                    let index = integerValue(value)
+                    if isInteger(value) == false || index < 0 || index >= pool.len() { return frameError("invalid shared string") }
+                    value = pool[index]
+                }
+                if first {
+                    if value == "" { return frameError("empty header") }
+                    var j = 0
+                    while j < header.len() {
+                        if header[j] == value { return frameError("duplicate header") }
+                        j = j + 1
+                    }
+                    header.push(value)
+                } else { data.push(value) }
+                col = target
+            }
+            if header.len() == 0 { return frameError("missing header") }
+            while col < header.len() {
+                data.push("")
+                col = col + 1
+            }
+            if data.len() > 1000000 { return frameError("cell limit") }
+            first = false
+        }
+        if first { return frameError("missing worksheet rows") }
+        return DataFrame(header,data,"")
+    }
+    public method csv(text: string): DataFrame { return parseDelimited(text,44) }
+    public method tsv(text: string): DataFrame { return parseDelimited(text,9) }
+
+    public method readCsv(path: string): DataFrame {
+        if Files.exists(path) == false { return frameError("file not found") }
+        return csv(Files.readText(path))
+    }
+
+    public method readTsv(path: string): DataFrame {
+        if Files.exists(path) == false { return frameError("file not found") }
+        return tsv(Files.readText(path))
+    }
+
+    public method readJson(path: string): DataFrame {
+        if Files.exists(path) == false { return frameError("file not found") }
+        return json(Files.readText(path))
+    }
+
+    // Collect the schema before materializing rows so late keys align by name.
+    public method json(text: string): DataFrame {
+        let bytes = textBytes(text)
+        let scan = RecordScanner(bytes,0)
+        var names: string[] = []
+        var values: string[] = []
+        var offsets: int[] = []
+        var starts: int[] = []
+        scan.whitespace()
+        if scan.take(91) == false { return frameError("expected array") }
+        scan.whitespace()
+        while scan.peek() != 93 {
+            if scan.take(123) == false { return frameError("expected object") }
+            scan.whitespace()
+            starts.push(values.len())
+            while scan.peek() != 125 {
+                let begin = scan.position()
+                if scan.quoted() == false { return frameError("invalid key") }
+                let key = jsonString(bytes,begin + 1,scan.position() - 1)
+                if key == "" { return frameError("empty key") }
+                var pos = 0
+                while pos < names.len() && names[pos] != key { pos = pos + 1 }
+                if pos == names.len() { names.push(key) }
+                var j = starts[starts.len() - 1]
+                while j < offsets.len() {
+                    if offsets[j] == pos { return frameError("duplicate key") }
+                    j = j + 1
+                }
+                offsets.push(pos)
+                scan.whitespace()
+                if scan.take(58) == false { return frameError("expected colon") }
+                scan.whitespace()
+                let start = scan.position()
+                let c = scan.peek()
+                if c == 34 {
+                    if scan.quoted() == false { return frameError("invalid string") }
+                    values.push(jsonString(bytes,start + 1,scan.position() - 1))
+                } else {
+                    var ok = false
+                    if c == 110 { ok = scan.literal(textBytes("null")) }
+                    else if c == 116 { ok = scan.literal(textBytes("true")) }
+                    else if c == 102 { ok = scan.literal(textBytes("false")) }
+                    else { ok = scan.number() }
+                    if ok == false { return frameError("expected scalar") }
+                    if c == 110 { values.push("") }
+                    else { values.push(spanText(bytes,start,scan.position())) }
+                }
+                scan.whitespace()
+                if scan.peek() == 125 { break }
+                if scan.take(44) == false { return frameError("expected comma") }
+                scan.whitespace()
+                if scan.peek() == 125 { return frameError("trailing comma") }
+            }
+            scan.take(125)
+            scan.whitespace()
+            if scan.peek() == 93 { break }
+            if scan.take(44) == false { return frameError("expected comma") }
+            scan.whitespace()
+            if scan.peek() == 93 { return frameError("trailing comma") }
+        }
+        scan.take(93)
+        scan.whitespace()
+        if scan.peek() >= 0 { return frameError("trailing input") }
+        if names.len() == 0 && starts.len() > 0 { return frameError("empty schema") }
+        var data: string[] = []
+        starts.push(values.len())
+        var row = 0
+        while row + 1 < starts.len() {
+            if data.len() + names.len() > 1000000 { return frameError("cell limit") }
+            var col = 0
+            while col < names.len() {
+                data.push("")
+                col = col + 1
+            }
+            var k = starts[row]
+            while k < starts[row + 1] {
+                data[row * names.len() + offsets[k]] = values[k]
+                k = k + 1
+            }
+            row = row + 1
+        }
+        return DataFrame(names,data,"")
+    }
+}
+
+func spanText(b: int[], start: int, end: int): string {
+    var data: int[] = []
+    var i = start
+    while i < end {
+        data.push(b[i])
+        i = i + 1
+    }
+    return bytesText(data)
+}
+
+func unicodeBytes(out: int[], n: int): unit {
+    if n < 128 { out.push(n) return }
+    if n < 2048 { out.push(192 + n / 64) }
+    else {
+        if n < 65536 { out.push(224 + n / 4096) }
+        else {
+            out.push(240 + n / 262144)
+            out.push(128 + n / 4096 % 64)
+        }
+        out.push(128 + n / 64 % 64)
+    }
+    out.push(128 + n % 64)
+}
+
+func hexUnit(b: int[], start: int): int {
+    var n = 0
+    var i = start
+    while i < start + 4 {
+        var digit = b[i] - 48
+        if digit > 48 { digit = digit - 39 }
+        else if digit > 9 { digit = digit - 7 }
+        n = n * 16 + digit
+        i = i + 1
+    }
+    return n
+}
+
+// The scanner validates escapes and surrogate pairs before decoding.
+func jsonString(b: int[], start: int, end: int): string {
+    var out: int[] = []
+    var i = start
+    while i < end {
+        if b[i] != 92 { out.push(b[i]) }
+        else {
+            i = i + 1
+            let c = b[i]
+            if c == 117 {
+                var n = hexUnit(b,i + 1)
+                i = i + 4
+                if n >= 55296 && n < 56320 {
+                    n = 65536 + (n - 55296) * 1024 + hexUnit(b,i + 3) - 56320
+                    i = i + 6
+                }
+                unicodeBytes(out,n)
+            } else if c == 110 { out.push(10) }
+            else if c == 114 { out.push(13) }
+            else if c == 116 { out.push(9) }
+            else if c == 98 { out.push(8) }
+            else if c == 102 { out.push(12) }
+            else { out.push(c) }
+        }
+        i = i + 1
+    }
+    return bytesText(out)
+}
+
+class RecordScanner {
+    var source: int[]
+    var cursor: int
+
+    public method position(): int { return cursor }
+    public method peek(): int {
+        if cursor >= source.len() { return -1 }
+        return source[cursor]
+    }
+    public method take(c: int): bool {
+        if peek() != c { return false }
+        cursor = cursor + 1
+        return true
+    }
+    public method whitespace(): unit {
+        while peek() == 32 || peek() == 9 || peek() == 10 || peek() == 13 { cursor = cursor + 1 }
+    }
+    public method literal(word: int[]): bool {
+        var i = 0
+        while i < word.len() {
+            if take(word[i]) == false { return false }
+            i = i + 1
+        }
+        return true
+    }
+    private method digits(): bool {
+        let begin = cursor
+        while peek() >= 48 && peek() <= 57 { cursor = cursor + 1 }
+        return cursor > begin
+    }
+    public method number(): bool {
+        take(45)
+        if take(48) == false && digits() == false { return false }
+        if take(46) && digits() == false { return false }
+        if take(69) || take(101) {
+            if take(43) == false { take(45) }
+            return digits()
+        }
+        return true
+    }
+    private method codeUnit(): int {
+        let begin = cursor
+        while cursor < begin + 4 {
+            let c = peek()
+            if (c < 48 || c > 57) && (c < 65 || c > 70) && (c < 97 || c > 102) { return -1 }
+            cursor = cursor + 1
+        }
+        return hexUnit(source,begin)
+    }
+    public method quoted(): bool {
+        if take(34) == false { return false }
+        while peek() >= 32 {
+            if take(34) { return true }
+            if take(92) {
+                if take(117) {
+                    let n = codeUnit()
+                    if n < 0 || (n >= 56320 && n < 57344) { return false }
+                    if n >= 55296 && n < 56320 {
+                        if take(92) == false || take(117) == false { return false }
+                        let low = codeUnit()
+                        if low < 56320 || low >= 57344 { return false }
+                    }
+                } else {
+                    let c = peek()
+                    if c != 34 && c != 92 && c != 47 && c != 110 && c != 114 && c != 116 && c != 98 && c != 102 { return false }
+                    cursor = cursor + 1
+                }
+            } else { cursor = cursor + 1 }
+        }
+        return false
+    }
+}
+
+// Cursor over the unprefixed SpreadsheetML tags used by Excel.
+class SheetXml {
+    var b: int[]
+    var pos: int
+
+    private method nextTag(): string {
+        while pos < b.len() && b[pos] != 60 { pos = pos + 1 }
+        if pos >= b.len() { return "" }
+        pos = pos + 1
+        let start = pos
+        if pos < b.len() && b[pos] == 47 { pos = pos + 1 }
+        while pos < b.len() && b[pos] > 32 && b[pos] != 62 && b[pos] != 47 { pos = pos + 1 }
+        return spanText(b,start,pos)
+    }
+    private method tagEnd(): int {
+        var i = pos
+        while i < b.len() && b[i] != 62 { i = i + 1 }
+        return i
+    }
+    public method emptyTag(): bool {
+        let end = tagEnd()
+        return end > 0 && b[end - 1] == 47
+    }
+    public method seek(name: string): bool {
+        while pos < b.len() {
+            if nextTag() == name { return true }
+        }
+        return false
+    }
+    public method nextCell(): bool {
+        while pos < b.len() {
+            let tag = nextTag()
+            if tag == "/row" { return false }
+            if tag == "c" { return true }
+        }
+        return false
+    }
+    public method attribute(name: string): string {
+        let end = tagEnd()
+        var i = pos
+        while i + 3 < end {
+            if b[i] <= 32 && b[i + 2] == 61 && spanText(b,i + 1,i + 2) == name {
+                var j = i + 4
+                while j < end && b[j] != b[i + 3] { j = j + 1 }
+                return spanText(b,i + 4,j)
+            }
+            i = i + 1
+        }
+        return ""
+    }
+    public method content(name: string): string {
+        var out: int[] = []
+        while pos < b.len() {
+            let tag = nextTag()
+            if tag == "/" + name { break }
+            if (tag == "v" || tag == "t") && emptyTag() == false {
+                pos = tagEnd() + 1
+                while pos < b.len() && b[pos] != 60 {
+                    if b[pos] == 38 {
+                        let start = pos
+                        while pos < b.len() && b[pos] != 59 && pos < start + 12 { pos = pos + 1 }
+                        let entity = spanText(b,start,pos)
+                        if entity == "&amp" { out.push(38) }
+                        else if entity == "&lt" { out.push(60) }
+                        else if entity == "&gt" { out.push(62) }
+                        else if entity == "&quot" { out.push(34) }
+                        else if entity == "&apos" { out.push(39) }
+                        else if start + 2 < pos && b[start + 1] == 35 {
+                            let n = integerValue(spanText(b,start + 2,pos))
+                            if n > 0 && n <= 1114111 { unicodeBytes(out,n) }
+                        }
+                    } else { out.push(b[pos]) }
+                    pos = pos + 1
+                }
+            }
+        }
+        return bytesText(out)
+    }
+}
