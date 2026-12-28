@@ -1,0 +1,28 @@
+package mills.web
+import mills.web.IdentifierText
+import moilang.library.core.Option
+
+public class Ulid {
+    private var value: string
+    private constructor(text: string) { value = text }
+    public method text(): string { return value }
+    public static method parse(text: string): Option<Ulid> {
+        let canonical = IdentifierText.canonical(text,26)
+        if canonical == "" { return Option<Ulid>() }
+        return Option.of<Ulid>(Ulid(canonical))
+    }
+    public static method create(unixMs: int64, random: int32[]): Option<Ulid> {
+        if unixMs < 0 || unixMs > 281474976710655 || !IdentifierText.validBytes(random,10) { return Option<Ulid>() }
+        let alphabet = IdentifierText.alphabet()
+        var high: int64 = 0
+        var low: int64 = 0
+        var i = 0
+        while i < 5 {
+            high = high * 256 + random[i]
+            low = low * 256 + random[i+5]
+            i = i + 1
+        }
+        let text = IdentifierText.fixed(unixMs,10,alphabet) + IdentifierText.fixed(high,8,alphabet) + IdentifierText.fixed(low,8,alphabet)
+        return Option.of<Ulid>(Ulid(text))
+    }
+}

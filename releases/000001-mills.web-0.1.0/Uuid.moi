@@ -1,0 +1,58 @@
+package mills.web
+import moilang.library.core.Option
+import mills.web.UuidVersion
+import mills.web.IdentifierText
+
+// Canonical text form; accept all versions, including nil and max.
+public class Uuid {
+    private var value: string
+    private constructor(text: string) { value = text }
+    public method text(): string { return value }
+    public static method parse(text: string): Option<Uuid> {
+        let bytes = textBytes(text)
+        if bytes.len() != 36 { return Option<Uuid>() }
+        var i = 0
+        while i < 36 {
+            let c = bytes[i]
+            if i == 8 || i == 13 || i == 18 || i == 23 {
+                if c != 45 { return Option<Uuid>() }
+            } else if c >= 65 && c <= 70 { bytes[i] = c + 32 }
+            else if !(c >= 48 && c <= 57) && !(c >= 97 && c <= 102) { return Option<Uuid>() }
+            i = i + 1
+        }
+        return Option.of<Uuid>(Uuid(bytesText(bytes)))
+    }
+    public method isVersion(version: UuidVersion): bool {
+        let b = textBytes(value)
+        if b[19] != 56 && b[19] != 57 && b[19] != 97 && b[19] != 98 { return false }
+        return match version {
+            UuidVersion.V4 -> b[14] == 52,
+            UuidVersion.V7 -> b[14] == 55
+        }
+    }
+    public static method create(version: UuidVersion, unixMs: int64, random: int32[]): Option<Uuid> {
+        let timed = match version { UuidVersion.V4 -> false, UuidVersion.V7 -> true }
+        var start = 0
+        var text = ""
+        let hex = textBytes("0123456789abcdef")
+        if timed {
+            if unixMs < 0 || unixMs > 281474976710655 { return Option<Uuid>() }
+            start = 6
+            text = IdentifierText.fixed(unixMs / 65536,8,hex) + "-" + IdentifierText.fixed(unixMs % 65536,4,hex)
+        }
+        if !IdentifierText.validBytes(random,16 - start) { return Option<Uuid>() }
+        var i = start
+        while i < 16 {
+            if i == 4 || i == 6 || i == 8 || i == 10 { text = text + "-" }
+            var octet = random[i-start]
+            if i == 6 {
+                octet = 64 + octet % 16
+                if timed { octet = octet + 48 }
+            }
+            if i == 8 { octet = 128 + octet % 64 }
+            text = text + bytesText([hex[octet/16],hex[octet%16]])
+            i = i + 1
+        }
+        return Option.of<Uuid>(Uuid(text))
+    }
+}

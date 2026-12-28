@@ -1,0 +1,39 @@
+package mills.web
+
+public class IdentifierText {
+    public static method alphabet(): int32[] {
+        return textBytes("0123456789ABCDEFGHJKMNPQRSTVWXYZ")
+    }
+    public static method canonical(input: string, width: int32): string {
+        let b = textBytes(input)
+        if b.len() != width || (width != 13 && width != 26) { return "" }
+        var i = 0
+        while i < b.len() {
+            if b[i] >= 97 && b[i] <= 122 { b[i] = b[i] - 32 }
+            let c = b[i]
+            if !(c >= 48 && c <= 57) && !(c >= 65 && c <= 90) { return "" }
+            if c == 73 || c == 76 || c == 79 || c == 85 { return "" }
+            i = i + 1
+        }
+        if width == 26 && b[0] > 55 { return "" }
+        if width == 13 && b[0] > 70 { return "" }
+        return bytesText(b)
+    }
+    public static method fixed(n: int64, width: int32, alphabet: int32[]): string {
+        var out: int32[] = []
+        var x = n
+        var i = 0
+        while i < width { out.push(0) i = i + 1 }
+        while i > 0 {
+            i = i - 1
+            out[i] = alphabet[x % alphabet.len()]
+            x = x / alphabet.len()
+        }
+        return bytesText(out)
+    }
+    public static method validBytes(data: int32[], size: int32): bool {
+        if data.len() != size { return false }
+        for c in data { if c < 0 || c > 255 { return false } }
+        return true
+    }
+}

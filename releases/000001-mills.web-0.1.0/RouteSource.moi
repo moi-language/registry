@@ -40,7 +40,14 @@ public class RouteSource {
                 let field = pattern.segment(i)
                 var getter = "pathString"
                 if kind == "int8" { getter = "pathInt8" }
-                fields = fields + "    public var " + field + ": " + kind + "\n"
+                var fieldType = kind
+                if kind == "uuid" { getter = "pathUuid" fieldType = "Uuid" }
+                if kind == "ulid" { getter = "pathUlid" fieldType = "Ulid" }
+                if kind == "tsid" { getter = "pathTsid" fieldType = "Tsid" }
+                if kind == "float64" { getter = "pathFloat64" fieldType = "Float64" }
+                if kind == "int32" { getter = "pathInt32" }
+                if kind == "bool" { getter = "pathBool" }
+                fields = fields + "    public var " + field + ": " + fieldType + "\n"
                 init = init + "        this." + field + " = input." + getter + "(\"" + field + "\").take()\n"
             }
             i = i + 1
@@ -57,7 +64,7 @@ public class RouteSource {
     }
     public method emit(pkg: string): string {
         if error != "" || factories == "" || !MetaNames.isIdentifier(pkg) { return "" }
-        return "package " + pkg + "\nimport mills.web.HttpRequest\nimport mills.web.HttpResponse\nimport mills.web.HttpRoute\n\n" +
+        return "package " + pkg + "\nimport mills.web.HttpRequest\nimport mills.web.HttpResponse\nimport mills.web.HttpRoute\nimport mills.web.Uuid\nimport mills.web.Ulid\nimport mills.web.Tsid\nimport moilang.library.math.Float64\n\n" +
             declarations + "public class Routes {\n" + factories + "}\n"
     }
 }

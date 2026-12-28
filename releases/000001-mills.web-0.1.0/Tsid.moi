@@ -1,0 +1,23 @@
+package mills.web
+import mills.web.IdentifierText
+import moilang.library.core.Option
+
+public class Tsid {
+    private var value: string
+    private constructor(text: string) { value = text }
+    public method text(): string { return value }
+    public static method parse(text: string): Option<Tsid> {
+        let canonical = IdentifierText.canonical(text,13)
+        if canonical == "" { return Option<Tsid>() }
+        return Option.of<Tsid>(Tsid(canonical))
+    }
+    public static method create(unixMs: int64, node: int32, counter: int32): Option<Tsid> {
+        if unixMs < 1577836800000 || unixMs > 5975883311103 { return Option<Tsid>() }
+        if node < 0 || node > 1023 || counter < 0 || counter > 4095 { return Option<Tsid>() }
+        let elapsed = unixMs - 1577836800000
+        let alphabet = IdentifierText.alphabet()
+        // Split at 25 bits so even the largest unsigned TSID fits signed arithmetic.
+        let tail = (elapsed % 8) * 4194304 + node * 4096 + counter
+        return Option.of<Tsid>(Tsid(IdentifierText.fixed(elapsed / 8,8,alphabet) + IdentifierText.fixed(tail,5,alphabet)))
+    }
+}

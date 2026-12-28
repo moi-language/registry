@@ -1,0 +1,3 @@
+package mills.web
+
+public enum UuidVersion { V4, V7 }
