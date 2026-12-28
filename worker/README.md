@@ -53,7 +53,7 @@ to the matching SDK's mpkg.ps1. The registry workflow supplies the Linux
 fixture automatically. The build compiles `Policy.moi` into standalone
 WebAssembly. The current compiler accepts scalar parameters. The JS
 adapter handles HTTP, R2 streams and filtering the SDK text index. npm files configure the host tooling only.
-Project manifests remain YAML inside archives. Standalone YAML paths return 404. The browser UI lives in [MoiDoks](https://github.com/moislang/moidoks).
+Project manifests remain YAML inside archives. Standalone YAML paths return 404. The browser UI lives in [MoiDoks](https://github.com/moi-language/moidoks).
 
 ## Deploy a verified bundle
 
@@ -86,3 +86,5 @@ Project manifests remain YAML inside archives. Standalone YAML paths return 404.
   direct upload to production or automatic rollback.
   Validate production permissions, signed uploads, monitoring, traffic
   limits, backup and restoration before announcing public availability.
+
+Apply `0003_repository_rename.sql` after the initial grant and before updating the Worker. It only changes the reviewed mpkg repository path.

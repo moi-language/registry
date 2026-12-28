@@ -31,7 +31,7 @@ test("deployed Worker bundle and local R2", async t => {
   for (const page of ["/", "/v1/", "/v1/index.html"]) {
     const redirect = await get(page, { redirect: "manual" });
     assert.equal(redirect.status, 302);
-    assert.equal(redirect.headers.get("location"), "https://moislang.github.io/moidoks/packages/");
+    assert.equal(redirect.headers.get("location"), "https://moi-language.github.io/moidoks/packages/");
   }
   const index = await get("/v1/index");
   assert.equal(await index.text(), "\n");
@@ -53,7 +53,7 @@ test("deployed Worker bundle and local R2", async t => {
   assert.equal(await all.text(), first + "\n" + second + "\n");
   assert.equal(await (await get("/cgi-bin/search?q=other")).text(), second + "\n");
   assert.equal(await (await get("/v1/search?q=math")).text(), first + "\n");
-  for (const q of ["1", "a.", "a..b", "x&q=z", "%2f", "a".repeat(129), "mois.compiler"])
+  for (const q of ["1", "a.", "a..b", "x&q=z", "%2f", "a".repeat(129), "moi.compiler", "mois.compiler"])
     await status("/v1/search?q=" + q, 400);
   await bucket.put("v1/index", "not a catalog");
   await status("/v1/search?q=x", 503);
@@ -158,7 +158,7 @@ test("GitHub owner check and conditional publication queue", async t => {
 });
 
 async function migrate(db) {
-  for (const file of ["0001_identity.sql", "0002_initial_grant.sql"]) {
+  for (const file of ["0001_identity.sql", "0002_initial_grant.sql", "0003_repository_rename.sql"]) {
     const sql = await readFile(new URL("./migrations/" + file, import.meta.url), "utf8");
     await db.batch(sql.split(";").filter(s => s.trim()).map(s => db.prepare(s)));
   }
@@ -169,7 +169,7 @@ test("D1 requires exact independent approval and cannot restore revoked access",
   t.after(() => runtime.dispose());
   const db = await runtime.getD1Database("IDENTITY");
   await migrate(db);
-  const reviewed = grants('mpkg: "156551050 moislang/mpkg"\n');
+  const reviewed = grants('mpkg: "156551050 moi-language/mpkg"\n');
   const allowed = (name = "mpkg", id = 156551050) => permitted(db, reviewed, name, id);
   assert.equal(await allowed(), true);
   assert.equal(await allowed("MPKG"), false);
@@ -178,7 +178,7 @@ test("D1 requires exact independent approval and cannot restore revoked access",
   assert.equal(await permitted(db, new Map(), "mpkg", 156551050), false);
   await db.prepare("UPDATE packages SET repository='example/other'").run();
   assert.equal(await allowed(), false);
-  await db.prepare("UPDATE packages SET repository='moislang/mpkg'").run();
+  await db.prepare("UPDATE packages SET repository='moi-language/mpkg'").run();
   await db.prepare("UPDATE packageOwners SET revokedAt=unixepoch()").run();
   await migrate(db);
   assert.equal(await allowed(), false);
