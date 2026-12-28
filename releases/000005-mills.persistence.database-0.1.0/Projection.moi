@@ -1,0 +1,73 @@
+package mills.persistence.database
+import moilang.library.collections.list.ArrayList
+import moilang.library.meta.MetaNames
+
+// Shared SELECT / RETURNING projection, with stable labels even if the driver
+// changes column order. The generated row only contains the requested fields.
+public class Projection {
+    private var names: ArrayList<string> = ArrayList<string>()
+    private var types: ArrayList<string> = ArrayList<string>()
+    private var selected: ArrayList<string> = ArrayList<string>()
+    private var fields: string = ""
+    private var reads: string = ""
+    private var values: string = ""
+    public var error: string = ""
+    public method reset(): void {
+        selected = ArrayList<string>()
+        fields = ""
+        reads = ""
+        values = ""
+    }
+
+    public method field(model: string, property: string, kind: string): void {
+        this.names.add(model + "::" + property)
+        this.types.add(kind)
+    }
+    private method quote(name: string, driver: string): string {
+        if driver == "mysql" { return "`" + name + "`" }
+        if driver == "sqlserver" { return "[" + name + "]" }
+        return "\"" + name + "\""
+    }
+    public method column(model: string, property: string, driver: string, project: bool): string {
+        let key = model + "::" + property
+        error = "Unknown column " + key
+        if !MetaNames.isIdentifier(model) || !MetaNames.isIdentifier(property) { return "" }
+        let keys = this.names.snapshot()
+        var i = 0
+        while i < keys.len() && keys[i] != key { i = i + 1 }
+        if i == keys.len() { return "" }
+        let kinds = this.types.snapshot()
+        let kind = kinds[i]
+        let bytes = ArrayList<int32>()
+        for c in textBytes(property) {
+            if c >= 65 && c <= 90 {
+                if bytes.count() > 0 { bytes.add(95) }
+                bytes.add(c + 32)
+            } else { bytes.add(c) }
+        }
+        let sql = quote(bytesText(bytes.snapshot()), driver)
+        if !project { return sql }
+        for prior in this.selected.snapshot() {
+            if prior == property { error = "Ambiguous result field " + property return "" }
+        }
+        var getter = "asText"
+        if kind == "int64" { getter = "asInt64" }
+        else if kind == "bool" { getter = "asBoolean" }
+        else if kind == "Float64" { getter = "asFloat64" }
+        else if kind != "string" { error = "Unsupported result type " + kind return "" }
+        this.selected.add(property)
+        fields = fields + "    public var " + property + ": " + kind + "\n"
+        reads = reads + "        let col_" + property + " = row.get(\"" + property + "\")!\n" +
+            "        let val_" + property + " = col_" + property + "." + getter + "()!\n"
+        if values != "" { values = values + ", " }
+        values = values + "val_" + property
+        return sql + " AS " + quote(property, driver)
+    }
+    public method emit(model: string): string {
+        if fields == "" { return "" }
+        return "\npublic class " + model + " {\n" + fields + "}\n" +
+            "private class " + model + "Mapper : RowMapper<" + model + "> {\n" +
+            "    public method map(row: Row): Result<" + model + ",DatabaseError> {\n" + reads +
+            "        return Success<" + model + ">(" + model + "(" + values + "))\n    }\n}\n"
+    }
+}

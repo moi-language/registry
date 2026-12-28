@@ -1,0 +1,18 @@
+package com.aggitech.libraries.sqlml
+import com.aggitech.libraries.sqlml.Column
+import com.aggitech.libraries.sqlml.Predicate
+
+public class IntColumn : Column {
+    private var owner: string
+    private var label: string
+    public constructor(source: string, field: string) { owner = source label = field }
+    public method table(): string { return owner }
+    public method name(): string { return label }
+    public method valueType(): string { return "int64" }
+    public method eq(slot: string): Predicate { return Predicate(this,"=",slot,"int64") }
+    public method ne(slot: string): Predicate { return Predicate(this,"<>",slot,"int64") }
+    public method gt(slot: string): Predicate { return Predicate(this,">",slot,"int64") }
+    public method lt(slot: string): Predicate { return Predicate(this,"<",slot,"int64") }
+    public method ge(slot: string): Predicate { return Predicate(this,">=",slot,"int64") }
+    public method le(slot: string): Predicate { return Predicate(this,"<=",slot,"int64") }
+}

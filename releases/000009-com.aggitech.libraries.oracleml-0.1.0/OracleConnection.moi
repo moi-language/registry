@@ -1,0 +1,72 @@
+package com.aggitech.libraries.oracleml
+import com.aggitech.libraries.oracleml.OracleSession
+import moilang.library.core.Failure
+import moilang.library.core.Result
+import moilang.library.core.Success
+import moilang.library.database.CommandResult
+import moilang.library.database.DatabaseError
+import moilang.library.database.DriverConnection
+import moilang.library.database.DriverStatement
+import moilang.library.database.Row
+import moilang.library.database.SqlValue
+import moilang.library.database.Transaction
+
+private class OracleTransaction : Transaction {
+    private var session: OracleSession
+    public constructor(handle: OracleSession) { session = handle }
+    public method begin(): Result<void, DatabaseError> { return this.session.control("BEGIN") }
+    public method commit(): Result<void, DatabaseError> { return this.session.control("COMMIT") }
+    public method rollback(): Result<void, DatabaseError> { return this.session.control("ROLLBACK") }
+}
+
+private class OracleStatement : DriverStatement {
+    private var session: OracleSession
+    private var sql: string
+    private var closed: bool = false
+    public constructor(handle: OracleSession, template: string) {
+        session = handle
+        sql = template
+    }
+
+    public method query(parameters: SqlValue[]): Result<Row[], DatabaseError> {
+        if closed { return Failure<DatabaseError>(DatabaseError("query",114,"statement closed")) }
+        let handle = session
+        let reply = handle.run(sql,parameters,true)!
+        return Success<Row[]>(reply.rows)
+    }
+    public method execute(parameters: SqlValue[]): Result<CommandResult, DatabaseError> {
+        if closed { return Failure<DatabaseError>(DatabaseError("execute",114,"statement closed")) }
+        let handle = session
+        let reply = handle.run(sql,parameters,false)!
+        return Success<CommandResult>(reply.command)
+    }
+    public method close(): Result<void, DatabaseError> {
+        closed = true
+        sql = ""
+        return Success<void>()
+    }
+}
+
+public class OracleConnection : DriverConnection {
+    private var session: OracleSession
+    public constructor(handle: OracleSession) { session = handle }
+    public method transaction(): Transaction { return OracleTransaction(session) }
+    public method prepare(sql: string): Result<DriverStatement, DatabaseError> {
+        if session.closed || sql == "" { return Failure<DatabaseError>(DatabaseError("prepare",115,"closed connection or empty SQL")) }
+        let statement: DriverStatement = OracleStatement(session,sql)
+        return Success<DriverStatement>(statement)
+    }
+    public method executeDdl(sql: string): Result<CommandResult, DatabaseError> {
+        let handle = session
+        var params: SqlValue[] = []
+        let reply = handle.run(sql,params,false)!
+        return Success<CommandResult>(reply.command)
+    }
+    public method ping(): Result<void, DatabaseError> {
+        let handle = session
+        var params: SqlValue[] = []
+        handle.run("SELECT 1 FROM DUAL",params,true)!
+        return Success<void>()
+    }
+    public method close(): Result<void, DatabaseError> { return this.session.close() }
+}

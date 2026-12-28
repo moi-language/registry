@@ -1,0 +1,7 @@
+package mills.core
+
+// A failed start must release its own partial resources.
+interface Component {
+    method start(): bool;
+    method stop(): bool;
+}

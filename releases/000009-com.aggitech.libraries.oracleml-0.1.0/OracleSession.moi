@@ -1,0 +1,104 @@
+package com.aggitech.libraries.oracleml
+import com.aggitech.libraries.oracleml.OracleChannel
+import com.aggitech.libraries.oracleml.OracleCodec
+import com.aggitech.libraries.oracleml.OracleReply
+import moilang.library.core.Result
+import moilang.library.core.Failure
+import moilang.library.core.Success
+import moilang.library.database.DatabaseError
+import moilang.library.database.SqlValue
+
+// Classic TNS DATA headers, 16-bit packet lengths and SDU >= 2048.
+public class OracleSession {
+    private var stream: OracleChannel
+    private var codec: OracleCodec
+    private var active: bool = false
+    public var closed: bool = false
+    private var chunk: int32[] = []
+    private var cursor: int32 = 0
+    public constructor(channel: OracleChannel, negotiated: OracleCodec) {
+        stream = channel
+        codec = negotiated
+    }
+    public method close(): Result<void, DatabaseError> {
+        if closed { return Success<void>() }
+        closed = true
+        let channel = stream
+        if !channel.close() { return Failure<DatabaseError>(DatabaseError("close",101,"transport close failed")) }
+        return Success<void>()
+    }
+
+    private method nextByte(): int32 {
+        if cursor == chunk.len() {
+            let channel = stream
+            chunk = channel.receive()
+            cursor = 0
+        }
+        if chunk.len() == 0 { return -1 }
+        let value = chunk[cursor]
+        cursor = cursor + 1
+        return value
+    }
+
+    private method exchange(body: int32[], reply: OracleReply): bool {
+        let channel = stream
+        let decoder = codec
+        var pos = 0
+        while pos < body.len() {
+            var n = body.len() - pos
+            var flags = 0
+            if n > 2038 { n = 2038 flags = 32 }
+            var frame: int32[] = [uint8((n + 10) / 256),uint8((n + 10) % 256),0,0,6,0,0,0,0,flags]
+            var i = 0
+            while i < n {
+                frame.push(body[pos])
+                pos = pos + 1
+                i = i + 1
+            }
+            if !channel.send(frame) { return false }
+        }
+        var budget = 16777216
+        while budget > 10 {
+            let hi = nextByte()
+            let lo = nextByte()
+            let n = hi * 256 + lo
+            if hi < 0 || lo < 0 || n <= 10 || n > budget { return false }
+            budget = budget - n
+            if nextByte() != 0 || nextByte() != 0 || nextByte() != 6 { return false }
+            var i = 0
+            while i < 4 { if nextByte() != 0 { return false } i = i + 1 }
+            let flags = nextByte()
+            if flags != 0 && flags != 32 { return false }
+            var payload: int32[] = []
+            while payload.len() < n - 10 {
+                let b = nextByte()
+                if b < 0 { return false }
+                payload.push(b)
+            }
+            let state = decoder.decode(payload,reply)
+            if state == 1 { return flags == 0 }
+            if state != 0 { return false }
+        }
+        return false
+    }
+    public method run(sql: string, params: SqlValue[], query: bool): Result<OracleReply,DatabaseError> {
+        if closed { return Failure<DatabaseError>(DatabaseError("execute",1,"closed session")) }
+        let encoder = codec
+        let body = encoder.encode(sql,params,query,!active && !query)
+        if body.len() == 0 || body.len() > 1048576 { return Failure<DatabaseError>(DatabaseError("bind",2,"unsupported request")) }
+        let reply = OracleReply()
+        if !exchange(body,reply) {
+            close()
+            return Failure<DatabaseError>(DatabaseError("execute",3,"failed TNS or TTC exchange"))
+        }
+        return Success<OracleReply>(reply)
+    }
+    public method control(op: string): Result<void,DatabaseError> {
+        if closed || active == (op == "BEGIN") { return Failure<DatabaseError>(DatabaseError(op,4,"invalid transaction state")) }
+        if op == "BEGIN" { active = true return Success<void>() }
+        var params: SqlValue[] = []
+        this.run(op,params,false)!
+        active = false
+        return Success<void>()
+    }
+}

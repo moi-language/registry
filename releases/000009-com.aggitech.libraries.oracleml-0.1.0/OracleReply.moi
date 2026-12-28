@@ -1,0 +1,10 @@
+package com.aggitech.libraries.oracleml
+import moilang.library.core.Option
+import moilang.library.database.CommandResult
+import moilang.library.database.Row
+import moilang.library.database.SqlValue
+
+public class OracleReply {
+    public var rows: Row[] = []
+    public var command: CommandResult = CommandResult(Option<int64>(),Option<SqlValue>())
+}

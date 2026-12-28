@@ -1,0 +1,9 @@
+package com.aggitech.libraries.mssqlml
+import com.aggitech.libraries.mssqlml.MsSqlChannel
+import moilang.library.core.Result
+import moilang.library.database.DatabaseError
+
+// Return a dedicated stream after the server has authenticated the session.
+interface MsSqlConnector {
+    method open(alias: string): Result<MsSqlChannel,DatabaseError>;
+}

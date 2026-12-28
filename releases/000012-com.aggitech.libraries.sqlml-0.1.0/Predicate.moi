@@ -1,0 +1,15 @@
+package com.aggitech.libraries.sqlml
+import com.aggitech.libraries.sqlml.Column
+
+public class Predicate {
+    public var field: Column
+    public var op: string
+    public var parameter: string
+    public var kind: string
+    public constructor(column: Column, operator: string, slot: string, typeName: string) {
+        field = column
+        op = operator
+        parameter = slot
+        kind = typeName
+    }
+}

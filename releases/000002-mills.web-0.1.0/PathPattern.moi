@@ -1,0 +1,156 @@
+package mills.web
+import moilang.library.collections.list.ArrayList
+import moilang.library.collections.array.Array
+import moilang.library.meta.MetaNames
+import moilang.library.text.Strings
+import mills.web.HttpRequest
+import mills.web.PathCodec
+import mills.web.Uuid
+import mills.web.Ulid
+import mills.web.Tsid
+
+// One compiled template per dynamic route. Kinds are ordered by specificity.
+public class PathPattern {
+    public var shape: string = ""
+    public var numeric: bool = false
+    public var bucket: string = ""
+    public var verb: string
+    public var slot: int32 = -1
+    public var next: int32 = -1
+    private var parts: string[] = []
+    private var kinds: int32[] = []
+
+    public static method split(path: string): string[] {
+        var result: ArrayList<string> = ArrayList<string>()
+        var word: ArrayList<int32> = ArrayList<int32>()
+        let bytes = textBytes(path)
+        var i = 1
+        while i < bytes.len() {
+            if bytes[i] == 47 {
+                result.push(bytesText(word.snapshot()))
+                word = ArrayList<int32>()
+            } else { word.push(bytes[i]) }
+            i = i + 1
+        }
+        result.push(bytesText(word.snapshot()))
+        return result.snapshot()
+    }
+    public constructor(methodName: string, path: string) {
+        verb = methodName
+        parse(path)
+    }
+    public method size(): int32 { return parts.len() }
+    public method segment(i: int32): string { return parts[i] }
+    public method typeName(i: int32): string {
+        if kinds[i] == 4 { return "int8" }
+        if kinds[i] == 3 { return "int32" }
+        if kinds[i] == 2 { return "float64" }
+        if kinds[i] == 5 { return "bool" }
+        if kinds[i] == 6 { return "uuid" }
+        if kinds[i] == 7 { return "ulid" }
+        if kinds[i] == 8 { return "tsid" }
+        if kinds[i] == 1 { return "string" }
+        return ""
+    }
+    private method parse(path: string): void {
+        if !Strings.startsWith(path,"/") { return }
+        var key = ""
+        let segments = PathPattern.split(path)
+        parts = Array.filled(segments.len(),"")
+        kinds = Array.filled(segments.len(),0)
+        var pos = 0
+        for part in segments {
+            if !Strings.startsWith(part,":") {
+                if pos == 0 { bucket = "/" + part }
+                key = key + "/" + part
+                kinds[pos] = 9
+                parts[pos] = part
+                pos = pos + 1
+            } else {
+                let bytes = textBytes(part)
+                var name: ArrayList<int32> = ArrayList<int32>()
+                var i = 1
+                while i < bytes.len() && bytes[i] != 58 {
+                    name.push(bytes[i])
+                    i = i + 1
+                }
+                let label = bytesText(name.snapshot())
+                if !MetaNames.isIdentifier(label) { return }
+                var j = 0
+                while j < pos {
+                    if kinds[j] != 9 && parts[j] == label { return }
+                    j = j + 1
+                }
+                if part == ":" + label + ":int8" {
+                    kinds[pos] = 4
+                    numeric = true
+                    key = key + "/:int8"
+                } else if part == ":" + label + ":int32" {
+                    kinds[pos] = 3
+                    key = key + "/:int32"
+                } else if part == ":" + label + ":float" || part == ":" + label + ":float64" {
+                    kinds[pos] = 2
+                    key = key + "/:float64"
+                } else if part == ":" + label + ":bool" {
+                    kinds[pos] = 5
+                    key = key + "/:bool"
+                } else if part == ":" + label + ":uuid" {
+                    kinds[pos] = 6
+                    key = key + "/:uuid"
+                } else if part == ":" + label + ":ulid" {
+                    kinds[pos] = 7
+                    key = key + "/:ulid"
+                } else if part == ":" + label + ":tsid" {
+                    kinds[pos] = 8
+                    key = key + "/:tsid"
+                } else if part == ":" + label || part == ":" + label + ":string" {
+                    kinds[pos] = 1
+                    key = key + "/:string"
+                } else { return }
+                parts[pos] = label
+                pos = pos + 1
+            }
+        }
+        shape = key
+    }
+
+    public method matches(values: string[]): bool {
+        if values.len() != kinds.len() { return false }
+        var i = 0
+        while i < kinds.len() {
+            if kinds[i] == 9 {
+                if parts[i] != values[i] { return false }
+            } else if values[i] == "" { return false }
+            else if kinds[i] == 6 { if Uuid.parse(values[i]).isNone() { return false } }
+            else if kinds[i] == 7 { if Ulid.parse(values[i]).isNone() { return false } }
+            else if kinds[i] == 8 { if Tsid.parse(values[i]).isNone() { return false } }
+            else if kinds[i] == 5 { if values[i] != "true" && values[i] != "false" { return false } }
+            else if kinds[i] == 4 || kinds[i] == 3 {
+                let parsed = PathCodec.integer(values[i])
+                if parsed.isNone() { return false }
+                let n = parsed.take()
+                if kinds[i] == 4 && (n < -128 || n > 127) { return false }
+            } else if kinds[i] == 2 && PathCodec.decimal(values[i]).isNone() { return false }
+            i = i + 1
+        }
+        return true
+    }
+    public method precedes(other: PathPattern): bool {
+        var i = 0
+        while i < kinds.len() {
+            if kinds[i] != other.kinds[i] { return kinds[i] > other.kinds[i] }
+            i = i + 1
+        }
+        return false
+    }
+    public method bind(req: HttpRequest, values: string[], narrow: int8[]): void {
+        var i = 0
+        while i < kinds.len() {
+            if kinds[i] == 4 {
+                let n = PathCodec.integer(values[i]).take()
+                req.bindInt8(parts[i],narrow[n + 128])
+            } else if kinds[i] != 9 { req.bindString(parts[i],values[i],typeName(i)) }
+            i = i + 1
+        }
+    }
+}

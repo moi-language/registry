@@ -1,0 +1,7 @@
+package com.aggitech.libraries.sqlml
+
+interface Column {
+    method table(): string;
+    method name(): string;
+    method valueType(): string;
+}

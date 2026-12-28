@@ -1,0 +1,8 @@
+package com.aggitech.libraries.sqlml
+import com.aggitech.libraries.sqlml.Column
+import com.aggitech.libraries.sqlml.SelectQuery
+
+public func select(a: Column, b: Column, c: Column): SelectQuery {
+    let fields: Column[] = [a,b,c]
+    return SelectQuery(fields)
+}

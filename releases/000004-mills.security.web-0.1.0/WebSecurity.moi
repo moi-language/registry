@@ -1,0 +1,79 @@
+package mills.security.web
+import moilang.library.collections.array.Array
+import mills.security.web.Principal
+import mills.web.HttpRequest
+import mills.web.Response
+import mills.web.HttpResponse
+import mills.web.HttpError
+import mills.web.Cookies
+import mills.security.web.jwt.Jwt
+import moilang.library.core.Result
+import moilang.library.core.Success
+import moilang.library.core.Failure
+import moilang.library.logging.Logger
+import moilang.library.logging.LogLevel
+import moilang.library.text.Strings
+
+public class WebSecurity {
+    private var tokens: Jwt
+    private var origin: string
+    private var logger: Logger
+    private var clock: func() -> int64
+    public constructor(jwt: Jwt, trustedOrigin: string, now: func() -> int64, log: Logger) {
+        tokens = jwt
+        origin = trustedOrigin
+        clock = now
+        logger = log
+    }
+    private method denied(code: int32, reason: string): Result<Principal,HttpError> {
+        this.logger.log(LogLevel.warn(),reason)
+        return Failure<HttpError>(HttpError(code,reason))
+    }
+    private method bearer(value: string): string {
+        let b = textBytes(value)
+        if b.len() <= 7 || b.len() > 8199 || !Strings.startsWith(value,"Bearer ") { return "" }
+        let raw = Array<int32>()
+        var i = 7
+        while i < b.len() { raw.append(b[i]) i = i + 1 }
+        return bytesText(raw.takeElements())
+    }
+    public method authorize(req: HttpRequest, scope: string): Result<Principal,HttpError> {
+        let auth = req.headers.values("Authorization")
+        var token = ""
+        if auth.len() > 0 {
+            if auth.len() != 1 || req.headers.values("Cookie").len() > 0 {
+                return denied(400,"mills.security.ambiguous_credentials")
+            }
+            token = bearer(auth[0])
+        } else {
+            token = Cookies.read(req.headers,"__Host-session").valueOr("")
+            if token != "" && req.verb != "GET" && req.verb != "HEAD" && req.verb != "OPTIONS" {
+                let origins = req.headers.values("Origin")
+                if !Strings.startsWith(origin,"https://") || origins.len() != 1 || origins[0] != origin {
+                    return denied(403,"mills.security.origin_denied")
+                }
+            }
+        }
+        let now = clock
+        let claims = this.tokens.verify(token,now())
+        if claims.isNone() { return denied(401,"mills.security.unauthenticated") }
+        let value = claims.take()
+        let user = Principal(value.field("sub").textOr(""),value.field("scope").textOr(""))
+        if !user.allows(scope) { return denied(403,"mills.security.scope_denied") }
+        this.logger.log(LogLevel.debug(),"mills.security.authorized")
+        return Success<Principal>(user)
+    }
+    public method protect(scope: string, handler: func(HttpRequest,Principal) -> HttpResponse): func(HttpRequest) -> HttpResponse {
+        return (req: HttpRequest) -> {
+            let result = this.authorize(req,scope)
+            let reply = match result {
+                Success(user) -> Response.from(handler(req,user)),
+                Failure(error) -> Response.problem(error)
+            }
+            reply.headers.add("X-Content-Type-Options","nosniff")
+            reply.headers.add("Referrer-Policy","no-referrer")
+            if reply.headers.values("Cache-Control").len() == 0 { reply.headers.add("Cache-Control","no-store") }
+            return HttpResponse.Custom(reply)
+        }
+    }
+}

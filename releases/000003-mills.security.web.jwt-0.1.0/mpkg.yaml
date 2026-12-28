@@ -1,0 +1,5 @@
+formatVersion: 1
+name: "mills-security-web-jwt"
+version: "0.1.0"
+rootPackage: "mills.security.web.jwt"
+sourceDir: "."

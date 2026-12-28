@@ -1,0 +1,126 @@
+package com.aggitech.libraries.pgml
+import moilang.library.database.SqlValue
+import moilang.library.database.SqlKind
+
+// PostgreSQL v3 network byte order. All messages in a request share one write.
+public class PgPacket {
+    public var data: int32[] = []
+    public var valid: bool = true
+    private var mark: int32 = 0
+
+    public method short(n: int32): void {
+        data.push((n >> 8) & 255)
+        data.push(n & 255)
+    }
+    public method word(n: int32): void {
+        short(n >> 16)
+        short(n)
+    }
+    public method start(tag: int32): void {
+        if tag != 0 { data.push(tag) }
+        mark = data.len()
+        word(0)
+    }
+    public method finish(): void {
+        let n: int32 = data.len() - mark
+        data[mark] = (n >> 24) & 255
+        data[mark + 1] = (n >> 16) & 255
+        data[mark + 2] = (n >> 8) & 255
+        data[mark + 3] = n & 255
+        if data.len() > 1048576 { valid = false }
+    }
+    public method text(value: string): void {
+        let bytes = textBytes(value)
+        for c in bytes {
+            if c == 0 { valid = false }
+            data.push(c)
+        }
+        data.push(0)
+    }
+
+    public method startup(user: string, database: string): void {
+        start(0)
+        word(196608)
+        text("user")
+        text(user)
+        text("database")
+        text(database)
+        text("client_encoding")
+        text("UTF8")
+        data.push(0)
+        finish()
+    }
+
+    private method number(value: int64): string {
+        var n = value
+        if n > 0 { n = -n }
+        var digits: int32[] = []
+        if n == 0 { return "0" }
+        while n < 0 {
+            let ascii = textBytes("0123456789")
+            digits.push(ascii[-(n % 10)])
+            n = n / 10
+        }
+        var result: int32[] = []
+        if value < 0 { result.push(45) }
+        while digits.len() > 0 { result.push(digits.pop()) }
+        return bytesText(result)
+    }
+
+    private method parameter(value: SqlValue): void {
+        if value.isNull() { word(-1) return }
+        var raw = ""
+        if value.kind() == SqlKind.Text { raw = value.asText().valueOr("") }
+        else if value.kind() == SqlKind.Int64 { raw = number(value.asInt64().valueOr(0)) }
+        else if value.kind() == SqlKind.Boolean {
+            raw = "false"
+            if value.asBoolean().valueOr(false) { raw = "true" }
+        } else if value.kind() == SqlKind.Binary {
+            var empty: int32[] = []
+            let bytes = value.asBinary().valueOr(empty)
+            let hex = textBytes("0123456789abcdef")
+            word(2 + bytes.len() * 2)
+            data.push(92)
+            data.push(120)
+            for b in bytes {
+                data.push(hex[b / 16])
+                data.push(hex[b % 16])
+            }
+            return
+        } else { valid = false return }
+        let bytes = textBytes(raw)
+        word(bytes.len())
+        for c in bytes {
+            if c == 0 { valid = false }
+            data.push(c)
+        }
+    }
+
+    // Unnamed statement and portal. Never interpolate values into SQL.
+    public method request(sql: string, params: SqlValue[]): void {
+        if sql == "" || params.len() > 65535 { valid = false return }
+        start(80)
+        text("")
+        text(sql)
+        short(0)
+        finish()
+        start(66)
+        text("")
+        text("")
+        short(0)
+        short(params.len())
+        for value in params { parameter(value) }
+        short(0)
+        finish()
+        start(68)
+        data.push(80)
+        text("")
+        finish()
+        start(69)
+        text("")
+        word(0)
+        finish()
+        start(83)
+        finish()
+    }
+}

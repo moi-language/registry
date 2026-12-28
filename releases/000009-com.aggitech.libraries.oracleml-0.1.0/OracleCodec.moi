@@ -1,0 +1,10 @@
+package com.aggitech.libraries.oracleml
+import com.aggitech.libraries.oracleml.OracleReply
+import moilang.library.database.SqlValue
+
+// One negotiated TTC codec per session. No shared cursor state.
+// decode returns 0 for more packets, 1 on completion and -1 on error.
+interface OracleCodec {
+    method encode(sql: string, params: SqlValue[], query: bool, autoCommit: bool): int32[];
+    method decode(payload: int32[], reply: OracleReply): int32;
+}

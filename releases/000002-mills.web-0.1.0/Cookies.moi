@@ -1,0 +1,65 @@
+package mills.web
+import moilang.library.collections.list.ArrayList
+import moilang.library.net.http.HttpHeaders
+import moilang.library.core.Option
+
+public class Cookies {
+    private static method validValue(value: string): bool {
+        for c in textBytes(value) {
+            if c < 33 || c > 126 || c == 34 || c == 44 || c == 59 || c == 92 { return false }
+        }
+        return true
+    }
+    private static method validName(name: string): bool {
+        let fields = HttpHeaders()
+        return fields.add(name,"")
+    }
+    // Reject ambiguous duplicates across all Cookie fields. An empty value is present.
+    public static method read(headers: HttpHeaders, name: string): Option<string> {
+        let none = Option<string>()
+        if !Cookies.validName(name) { return none }
+        var found = false
+        var result = ""
+        var size = 0
+        for line in headers.values("cookie") {
+            let data = textBytes(line)
+            size = size + data.len()
+            if size > 8192 { return none }
+            var i = 0
+            while i < data.len() {
+                while i < data.len() && (data[i] == 32 || data[i] == 9) { i = i + 1 }
+                var key: ArrayList<int32> = ArrayList<int32>()
+                while i < data.len() && data[i] != 61 && data[i] != 59 { key.push(data[i]) i = i + 1 }
+                if i >= data.len() || data[i] != 61 { return none }
+                i = i + 1
+                let matchKey = bytesText(key.snapshot()) == name
+                var value: ArrayList<int32> = ArrayList<int32>()
+                while i < data.len() && data[i] != 59 {
+                    if matchKey { value.push(data[i]) }
+                    i = i + 1
+                }
+                if matchKey {
+                    if found { return none }
+                    found = true
+                    result = bytesText(value.snapshot())
+                    if !Cookies.validValue(result) { return none }
+                }
+                i = i + 1
+            }
+        }
+        if !found { return none }
+        return Option.of<string>(result)
+    }
+    public static method set(headers: HttpHeaders, name: string, value: string, sameSite: string): bool {
+        if !Cookies.validName(name) || !Cookies.validValue(value) { return false }
+        if sameSite != "Strict" && sameSite != "Lax" && sameSite != "None" { return false }
+        let field = name + "=" + value + "; Path=/; Secure; HttpOnly; SameSite=" + sameSite
+        if textBytes(field).len() > 4096 { return false }
+        return headers.add("Set-Cookie",field)
+    }
+    public static method clear(headers: HttpHeaders, name: string): bool {
+        if !Cookies.validName(name) { return false }
+        let field = name + "=; Max-Age=0; Path=/; Secure; HttpOnly; SameSite=Lax"
+        return textBytes(field).len() <= 4096 && headers.add("Set-Cookie",field)
+    }
+}

@@ -1,0 +1,198 @@
+package com.aggitech.libraries.sqliteml
+import moilang.library.database.Row
+import moilang.library.database.SqlValue
+import moilang.library.runtime.files.Files
+
+// Immutable, standalone UTF-8 databases. Cell reads never cross a page boundary.
+public class Snapshot {
+    private var data: int32[] = []
+    private var reserved: int64 = 0
+    private var pageSize: int64 = 0
+    private var cursor: int64 = 0
+    private var limit: int64 = 0
+    public var valid: bool = true
+    public var closed: bool = false
+
+    public method close(): void { closed = true data = [] }
+
+    private method take(): int32 {
+        if cursor < 0 || cursor >= limit { valid = false return 0 }
+        let b = data[cursor]
+        cursor = cursor + 1
+        return b
+    }
+    private method fixed(size: int64): int64 {
+        var n: int64 = 0
+        var i = 0
+        while i < size {
+            n = n * 256 + take()
+            i = i + 1
+        }
+        return n
+    }
+    private method variable(): int64 {
+        var n: int64 = 0
+        var i = 0
+        while i < 8 {
+            let b = take()
+            n = n * 128 + (b & 127)
+            if b < 128 { return n }
+            i = i + 1
+        }
+        return n * 256 + take()
+    }
+    public method open(path: string): bool {
+        if closed || pageSize != 0 { return false }
+        if !Files.exists(path) || Files.exists(path + "-wal") || Files.exists(path + "-journal") { return false }
+        data = Files.readBytes(path)
+        if data.len() < 512 || data.len() > 536870912 { return false }
+        limit = data.len()
+        for c in textBytes("SQLite format 3") { if take() != c { return false } }
+        if take() != 0 { return false }
+        pageSize = take() * 256 + take()
+        if pageSize == 1 { pageSize = 65536 }
+        if pageSize < 512 || (pageSize & (pageSize - 1)) != 0 || limit % pageSize != 0 { return false }
+        if take() != 1 || take() != 1 { return false }
+        reserved = take()
+        if pageSize - reserved < 480 { return false }
+        cursor = 56
+        return fixed(4) == 1
+    }
+    private method field(kind: int64): SqlValue {
+        if kind == 0 { return SqlValue.nullValue() }
+        if kind == 8 || kind == 9 { return SqlValue.int64(kind - 8) }
+        if kind == 7 { return SqlValue.realBits(fixed(8)) }
+        if kind >= 1 && kind <= 6 {
+            var n = kind
+            if kind == 5 { n = 6 }
+            if kind == 6 { n = 8 }
+            var value: int64 = take()
+            if value >= 128 { value = value - 256 }
+            while n > 1 {
+                value = value * 256 + take()
+                n = n - 1
+            }
+            return SqlValue.int64(value)
+        }
+        if kind < 12 || (kind - 12) / 2 > limit - cursor { valid = false return SqlValue.nullValue() }
+        var bytes: int32[] = []
+        while bytes.len() < (kind - 12) / 2 { bytes.push(take()) }
+        if kind % 2 == 1 { return SqlValue.text(bytesText(bytes)) }
+        return SqlValue.binary(bytes).valueOr(SqlValue.nullValue())
+    }
+    private method record(size: int64, names: string[], key: int64, schema: bool): Row {
+        let row = Row()
+        let start = cursor
+        let header = variable()
+        if header < 1 || header > size || size > limit - start || size > pageSize - reserved - 35 {
+            valid = false
+            return row
+        }
+        limit = start + size
+        var kinds: int64[] = []
+        while cursor < start + header && valid {
+            let kind = variable()
+            if kind < 0 || kind > 131085 || kinds.len() >= names.len() { valid = false return row }
+            kinds.push(kind)
+        }
+        if cursor != start + header || kinds.len() != names.len() { valid = false return row }
+        var i = 0
+        for kind in kinds {
+            if i == 0 && !schema {
+                if kind != 0 { valid = false return row }
+                row.add(names[i],SqlValue.int64(key))
+            } else { row.add(names[i],field(kind)) }
+            i = i + 1
+        }
+        if cursor != limit { valid = false }
+        return row
+    }
+    // Search interior separators and leaf rowids by binary search.
+    public method lookup(root: int64, names: string[], key: int64): Row[] {
+
+        var rows: Row[] = []
+        if pageSize == 0 || closed || !valid { valid = false return rows }
+        var page = root
+        var depth = 0
+        while valid && !closed && depth < 32 {
+            if page < 1 || page > data.len() / pageSize { break }
+            let base = (page - 1) * pageSize
+            limit = base + pageSize - reserved
+            cursor = base
+            let kind = take()
+            if kind != 5 && kind != 13 { break }
+            cursor = base + 3
+            let count = fixed(2)
+            var offsets = base + 8
+            var next: int64 = 0
+            if kind == 5 {
+                cursor = offsets
+                next = fixed(4)
+                offsets = offsets + 4
+            }
+            if offsets + count * 2 > limit { break }
+            var lo: int64 = 0
+            var hi = count
+            while lo < hi && valid {
+                let mid = (lo + hi) / 2
+                cursor = offsets + mid * 2
+                cursor = base + fixed(2)
+                if cursor < offsets + count * 2 || cursor >= limit { valid = false return rows }
+                var child: int64 = 0
+                var size: int64 = 0
+                if kind == 5 { child = fixed(4) } else { size = variable() }
+                let id = variable()
+                if id < key { lo = mid + 1 }
+                else {
+                    if kind == 13 && id == key {
+                        if size < 1 || size > pageSize { valid = false return rows }
+                        rows.push(record(size,names,id,false))
+                        return rows
+                    }
+                    next = child
+                    hi = mid
+                }
+            }
+            if kind == 13 { return rows }
+            page = next
+            depth = depth + 1
+        }
+        valid = false
+        return rows
+    }
+    // The same validated schema records feed table lookup and build-time inspection.
+    public method catalog(): Row[] {
+        var rows: Row[] = []
+        if closed || !valid || pageSize == 0 || data.len() < 512 || data[100] != 13 { valid = false return rows }
+        cursor = 103
+        limit = pageSize - reserved
+        let count = fixed(2)
+        if 108 + count * 2 > limit { valid = false return rows }
+        var i = 0
+        while i < count && valid {
+            cursor = 108 + 2 * i
+            limit = pageSize - reserved
+            cursor = fixed(2)
+            if cursor < 108 + count * 2 || cursor >= limit { valid = false return rows }
+            let size = variable()
+            let id = variable()
+            if size < 1 || size > pageSize { valid = false return rows }
+            let row = record(size,["kind","name","tbl","root","sql"],id,true)
+            if valid && row.getString("kind").valueOr("") == "table" { rows.push(row) }
+            i = i + 1
+        }
+        return rows
+    }
+    public method rootPage(table: string): int64 {
+        let tables = catalog()
+        if !valid { return 0 }
+        for row in tables {
+            if row.getString("name").valueOr("") == table {
+                let page = row.getInt64("root").valueOr(0)
+                if page > 1 && page <= data.len() / pageSize { return page }
+                return 0
+            }
+        }
+        return 0
+    }
+}

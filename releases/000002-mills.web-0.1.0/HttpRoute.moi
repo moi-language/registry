@@ -1,0 +1,36 @@
+package mills.web
+import mills.web.HttpRequest
+import mills.web.HttpResponse
+
+public class HttpRoute {
+    public var verb: string
+    public var path: string
+    public var handler: func(HttpRequest) -> HttpResponse
+
+    private constructor(action: string, target: string, callback: func(HttpRequest) -> HttpResponse) {
+        verb = action
+        path = target
+        handler = callback
+    }
+    public static method GET(path: string, callback: func(HttpRequest) -> HttpResponse): HttpRoute {
+        return HttpRoute("GET",path,callback)
+    }
+    public static method POST(path: string, callback: func(HttpRequest) -> HttpResponse): HttpRoute {
+        return HttpRoute("POST",path,callback)
+    }
+    public static method PUT(path: string, callback: func(HttpRequest) -> HttpResponse): HttpRoute {
+        return HttpRoute("PUT",path,callback)
+    }
+    public static method PATCH(path: string, callback: func(HttpRequest) -> HttpResponse): HttpRoute {
+        return HttpRoute("PATCH",path,callback)
+    }
+    public static method DELETE(path: string, callback: func(HttpRequest) -> HttpResponse): HttpRoute {
+        return HttpRoute("DELETE",path,callback)
+    }
+    public static method HEAD(path: string, callback: func(HttpRequest) -> HttpResponse): HttpRoute {
+        return HttpRoute("HEAD",path,callback)
+    }
+    public static method OPTIONS(path: string, callback: func(HttpRequest) -> HttpResponse): HttpRoute {
+        return HttpRoute("OPTIONS",path,callback)
+    }
+}
